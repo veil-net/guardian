@@ -5802,6 +5802,7 @@ test("Upload object stays focusable with tooltip when no physical buckets exist"
   })
   await page.goto("/data/explorer?realm=office")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(page.getByText("No buckets on this node")).toBeVisible()
   const uploadBtn = page.getByRole("button", { name: "Upload object" })
   await expect(uploadBtn).toBeVisible()
   await expect(uploadBtn).toHaveAttribute("aria-disabled", "true")
@@ -5841,7 +5842,21 @@ test("PageHeader mobile action layout keeps equal row-1 buttons and full-width t
     const explorerExt = page.getByRole("button", { name: "External S3 client" })
     await expect(explorerExt).toBeVisible()
     const eBox = (await explorerExt.boundingBox())!
-    const headerRowWidth = await explorerExt.evaluate((el) => el.parentElement!.getBoundingClientRect().width)
+    const headerRowWidth = await explorerExt.evaluate((el) => {
+      const header = el.parentElement!.parentElement!
+      const cs = getComputedStyle(header)
+      return header.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+    })
     expect(Math.abs(eBox.width - headerRowWidth)).toBeLessThanOrEqual(1)
+
+    await page.goto("/network/policies?realm=office")
+    const testAccessBtn = page.getByRole("button", { name: "Test access" })
+    const newRuleBtn = page.getByRole("button", { name: "New access rule" })
+    await expect(testAccessBtn).toBeVisible()
+    await expect(newRuleBtn).toBeVisible()
+    const a = (await testAccessBtn.boundingBox())!
+    const b = (await newRuleBtn.boundingBox())!
+    expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(1)
+    expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1)
   }
 })

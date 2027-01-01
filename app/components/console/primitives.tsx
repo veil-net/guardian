@@ -58,8 +58,9 @@ const Stuck = React.createContext(false)
  * so a table panel that fits the window (`dataPanel`, `filterRail`) fits under
  * it. Below `md`, once scrolled, its title shrinks (`group-data-stuck/head`)
  * and what sits in `HeaderFold` folds away, the room it took kept below the
- * header so nothing beneath moves; the actions stay (1 full width, 2 equal
- * side-by-side when they fit, 3+ wrapped 2-up with trailing full width). The
+ * header so nothing beneath moves. Below `sm` (`< 640px`), the actions stay
+ * (1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with a
+ * trailing full-width item for odd `3+` counts when pairs fit). The
  * deployment's banners follow it, under it (`BannerSlot`).
  */
 export function StickyHeader({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -197,7 +198,7 @@ export function PageHeader({
           </HeaderFold>
         )}
       </div>
-      {/* On a phone the actions stay at the top: 1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with trailing full width. */}
+      {/* Below `sm` (`< 640px`), the actions stay at the top: 1 full width, 2 equal side-by-side when they fit, 3+ wrapped 2-up with a trailing full-width item for odd `3+` counts when pairs fit. */}
       {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:basis-2/5">{children}</div>}
       {below && <div className="w-full min-w-0">{below}</div>}
     </StickyHeader>
