@@ -48,6 +48,7 @@ import { ProblemText } from "@/components/console/form-field"
 import {
   IdpCompilePreviewDialog,
   IdpMappingDialog,
+  idpMappingDeleteConsequences,
 } from "@/components/console/idp/policy-mappings-panel"
 import {
   Blocked,
@@ -64,6 +65,7 @@ import { EmptyState, ReadError, RoleRequired } from "@/components/console/states
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import {
+  idpFilterKey,
   idpKeys,
   useIdpConnectors,
   useIdpLinks,
@@ -97,6 +99,9 @@ export function ManageIntegrationsView() {
   const canRead = g.can.idpRead
   const canWrite = g.can.idpWrite
 
+  // Controlled active tab so inactive tabs do not fire redundant requests on load.
+  const [activeTab, setActiveTab] = React.useState<"connectors" | "links" | "mappings" | "realm" | "siem">("connectors")
+
   // Server-side filters for links and mappings
   const [linkConnectorFilter, setLinkConnectorFilter] = React.useState("")
   const [linkRealmFilter, setLinkRealmFilter] = React.useState("")
@@ -122,13 +127,13 @@ export function ManageIntegrationsView() {
   const featureEnabled = status.data?.enabled ?? false
   const canReadEnabled = canRead && featureEnabled
   const connectors = useIdpConnectors(canReadEnabled)
-  const links = useIdpLinks(canReadEnabled, linkFilters)
-  const mappings = useIdpMappings(canReadEnabled, mapFilters)
-  const forwarders = useSiemForwarders(canReadEnabled)
+  const links = useIdpLinks(canReadEnabled && activeTab === "links", linkFilters)
+  const mappings = useIdpMappings(canReadEnabled && activeTab === "mappings", mapFilters)
+  const forwarders = useSiemForwarders(canReadEnabled && activeTab === "siem")
   const mut = useIdpMutations()
   const refreshConnectors = useRefresh([idpKeys.connectors])
-  const refreshLinks = useRefresh([idpKeys.links])
-  const refreshMappings = useRefresh([idpKeys.mappings])
+  const refreshLinks = useRefresh([idpFilterKey(idpKeys.links, linkFilters)])
+  const refreshMappings = useRefresh([idpFilterKey(idpKeys.mappings, mapFilters)])
   const refreshForwarders = useRefresh([idpKeys.siem])
 
   const activeRealms = React.useMemo(
@@ -139,7 +144,10 @@ export function ManageIntegrationsView() {
   const effectiveRealmId = activeRealms.some((r) => r.id === selectedRealmId)
     ? selectedRealmId
     : (activeRealms[0]?.id ?? "")
-  const realmSettings = useIdpRealmSettings(effectiveRealmId || null, canReadEnabled)
+  const realmSettings = useIdpRealmSettings(
+    effectiveRealmId || null,
+    canReadEnabled && activeTab === "realm",
+  )
 
   const writable = canWrite && featureEnabled
 
@@ -153,7 +161,20 @@ export function ManageIntegrationsView() {
   const [previewMapping, setPreviewMapping] = React.useState<IdpPolicyMappingView | null>(null)
   const [forwarderOpen, setForwarderOpen] = React.useState(false)
   const [editingForwarder, setEditingForwarder] = React.useState<SiemForwarderView | null>(null)
-  const previewLinks = useIdpLinks(canReadEnabled && Boolean(previewMapping))
+  const previewLinks = useIdpLinks(
+    canReadEnabled && Boolean(previewMapping),
+    previewMapping
+      ? { connectorId: previewMapping.connectorId, realmId: previewMapping.realmId }
+      : undefined,
+  )
+  const editingConnectorIdRef = React.useRef<string | null>(null)
+  const editingForwarderIdRef = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    editingConnectorIdRef.current = editingConnector?.id ?? null
+  }, [editingConnector])
+  React.useEffect(() => {
+    editingForwarderIdRef.current = editingForwarder?.id ?? null
+  }, [editingForwarder])
   const [pendingDelete, setPendingDelete] = React.useState<
     | { kind: "connector"; id: string; name: string }
     | { kind: "link"; id: string; name: string }
@@ -466,8 +487,9 @@ export function ManageIntegrationsView() {
     }
     try {
       if (editingConnector) {
+        const targetId = editingConnector.id
         await mut.updateConnector.mutateAsync({
-          id: editingConnector.id,
+          id: targetId,
           body: {
             name: connName.trim(),
             enabled: connEnabled,
@@ -486,7 +508,7 @@ export function ManageIntegrationsView() {
             syncIntervalMinutes: interval,
           },
         })
-        closeConnectorDialog()
+        if (editingConnectorIdRef.current === targetId) closeConnectorDialog()
         g.flash("IdP connector updated.")
       } else {
         await mut.createConnector.mutateAsync({
@@ -507,7 +529,7 @@ export function ManageIntegrationsView() {
           autoRotateKeysOnRevoke: connAutoRotate,
           syncIntervalMinutes: interval,
         })
-        closeConnectorDialog()
+        if (editingConnectorIdRef.current === null) closeConnectorDialog()
         g.flash("IdP connector added.")
       }
     } catch (err) {
@@ -609,8 +631,9 @@ export function ManageIntegrationsView() {
     }
     try {
       if (editingForwarder) {
+        const targetId = editingForwarder.id
         await mut.updateForwarder.mutateAsync({
-          id: editingForwarder.id,
+          id: targetId,
           body: {
             name: siemName.trim(),
             enabled: siemEnabled,
@@ -620,7 +643,7 @@ export function ManageIntegrationsView() {
             eventTypes: [...siemEventTypes],
           },
         })
-        closeForwarderDialog()
+        if (editingForwarderIdRef.current === targetId) closeForwarderDialog()
         g.flash("SIEM forwarder updated.")
       } else {
         await mut.createForwarder.mutateAsync({
@@ -632,7 +655,7 @@ export function ManageIntegrationsView() {
           enrichIdentity: siemEnrich,
           eventTypes: [...siemEventTypes],
         })
-        closeForwarderDialog()
+        if (editingForwarderIdRef.current === null) closeForwarderDialog()
         g.flash("SIEM forwarder added.")
       }
     } catch (err) {
@@ -651,10 +674,15 @@ export function ManageIntegrationsView() {
   const anyError =
     status.error ||
     connectors.error ||
-    links.error ||
-    mappings.error ||
-    realmSettings.error ||
-    forwarders.error
+    (activeTab === "links"
+      ? links.error
+      : activeTab === "mappings"
+        ? mappings.error
+        : activeTab === "realm"
+          ? realmSettings.error
+          : activeTab === "siem"
+            ? forwarders.error
+            : null)
   const realmFormWritable =
     writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
 
@@ -809,45 +837,60 @@ export function ManageIntegrationsView() {
     )
   }
 
-  const renderMappingActions = (m: IdpPolicyMappingView) => (
-    <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
-      <Button
-        size="sm"
-        variant="outline"
-        className="max-md:h-11"
-        onClick={() => setPreviewMapping(m)}
-      >
-        <EyeIcon className="size-3.5" /> Preview
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        className="max-md:h-11"
-        aria-label={`Edit mapping ${m.groupName}`}
-        onClick={() => {
-          setEditingMapping(m)
-          setMappingOpen(true)
-        }}
-      >
-        <PencilIcon className="size-3.5" /> Edit
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        className="max-md:h-11"
-        disabled={!m.enabled}
-        onClick={() =>
-          void mut.compileMapping
-            .mutateAsync({ id: m.id, dryRun: false })
-            .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-            .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-        }
-      >
-        <PlayIcon className="size-3.5" /> Compile
-      </Button>
-      {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
-    </div>
-  )
+  const renderMappingActions = (m: IdpPolicyMappingView) => {
+    const compilingThis =
+      mut.compileMapping.isPending &&
+      mut.compileMapping.variables?.dryRun === false &&
+      mut.compileMapping.variables?.id === m.id
+    return (
+      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          onClick={() => setPreviewMapping(m)}
+        >
+          <EyeIcon className="size-3.5" /> Preview
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          aria-label={`Edit mapping ${m.groupName}`}
+          onClick={() => {
+            setEditingMapping(m)
+            setMappingOpen(true)
+          }}
+        >
+          <PencilIcon className="size-3.5" /> Edit
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="max-md:h-11"
+          disabled={!m.enabled || mut.compileMapping.isPending}
+          onClick={() => {
+            if (mut.compileMapping.isPending) return
+            void mut.compileMapping
+              .mutateAsync({ id: m.id, dryRun: false })
+              .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+              .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+          }}
+        >
+          {compilingThis ? (
+            <>
+              <Spinner data-icon="inline-start" aria-hidden /> Compiling…
+            </>
+          ) : (
+            <>
+              <PlayIcon className="size-3.5" /> Compile
+            </>
+          )}
+        </Button>
+        {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
+      </div>
+    )
+  }
 
   const renderForwarderActions = (f: SiemForwarderView) => {
     const exportingThis = mut.exportForwarder.isPending && mut.exportForwarder.variables === f.id
@@ -952,7 +995,11 @@ export function ManageIntegrationsView() {
       {status.isLoading ? (
         <Loading label="Loading integrations" />
       ) : !featureEnabled ? null : (
-        <Tabs defaultValue="connectors" className="flex min-h-0 flex-1 flex-col gap-4">
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as typeof activeTab)}
+          className="flex min-h-0 flex-1 flex-col gap-4"
+        >
           <TabsList
             aria-label="Integrations sections"
             className="max-w-full justify-start gap-1 overflow-x-auto group-data-horizontal/tabs:h-auto"
@@ -1172,7 +1219,7 @@ export function ManageIntegrationsView() {
                       </div>
                       <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                         <span>{connectorName(l.connectorId)}</span>
-                        {l.groups.map((grp) => (
+                        {[...new Set(l.groups)].map((grp) => (
                           <Badge key={grp} variant="outline">{grp}</Badge>
                         ))}
                       </div>
@@ -1206,7 +1253,7 @@ export function ManageIntegrationsView() {
                         </TableCell>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap gap-1">
-                            {l.groups.length > 0 ? l.groups.map((grp) => <Badge key={grp} variant="outline">{grp}</Badge>) : <span className="text-xs text-muted-foreground">—</span>}
+                            {l.groups.length > 0 ? [...new Set(l.groups)].map((grp) => <Badge key={grp} variant="outline">{grp}</Badge>) : <span className="text-xs text-muted-foreground">—</span>}
                           </div>
                         </TableCell>
                         <TableCell className={tableCell}>
@@ -1630,8 +1677,12 @@ export function ManageIntegrationsView() {
       <Dialog
         open={connectorOpen}
         onOpenChange={(o) => {
-          if (!o) closeConnectorDialog()
-          else setConnectorOpen(true)
+          if (!o) {
+            if (mut.createConnector.isPending || mut.updateConnector.isPending) return
+            closeConnectorDialog()
+          } else {
+            setConnectorOpen(true)
+          }
         }}
       >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
@@ -1762,7 +1813,12 @@ export function ManageIntegrationsView() {
               </label>
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={closeConnectorDialog}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={mut.createConnector.isPending || mut.updateConnector.isPending}
+                onClick={closeConnectorDialog}
+              >
                 Cancel
               </Button>
               <Button type="submit" disabled={mut.createConnector.isPending || mut.updateConnector.isPending}>
@@ -1883,14 +1939,15 @@ export function ManageIntegrationsView() {
       <IdpCompilePreviewDialog
         mapping={previewMapping}
         connectorName={previewMapping ? connectorName(previewMapping.connectorId) : undefined}
-        links={previewLinks.data ?? links.data ?? []}
+        links={previewLinks.data ?? []}
+        linksError={previewLinks.error}
         nodes={g.nodes}
         canWrite={writable}
         targetHref={
           previewMapping
             ? previewMapping.targetKind === "network-rules"
-              ? "/network/policies"
-              : "/data/policies"
+              ? `/network/policies?realm=${encodeURIComponent(previewMapping.realmId)}`
+              : `/data/policies?realm=${encodeURIComponent(previewMapping.realmId)}`
             : undefined
         }
         onOpenChange={(o) => {
@@ -1903,8 +1960,12 @@ export function ManageIntegrationsView() {
       <Dialog
         open={forwarderOpen}
         onOpenChange={(o) => {
-          if (!o) closeForwarderDialog()
-          else setForwarderOpen(true)
+          if (!o) {
+            if (mut.createForwarder.isPending || mut.updateForwarder.isPending) return
+            closeForwarderDialog()
+          } else {
+            setForwarderOpen(true)
+          }
         }}
       >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
@@ -1994,7 +2055,12 @@ export function ManageIntegrationsView() {
               </label>
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={closeForwarderDialog}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={mut.createForwarder.isPending || mut.updateForwarder.isPending}
+                onClick={closeForwarderDialog}
+              >
                 Cancel
               </Button>
               <Button type="submit" disabled={mut.createForwarder.isPending || mut.updateForwarder.isPending}>
@@ -2057,25 +2123,7 @@ export function ManageIntegrationsView() {
             </DialogDescription>
           </DialogHeader>
           {shownDelete?.kind === "mapping" ? (
-            <ConsequenceList
-              items={[
-                {
-                  key: "now",
-                  when: "Now",
-                  what: "Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).",
-                },
-                {
-                  key: "kept",
-                  when: "Kept",
-                  what: "Rules owned by other mappings or authored manually stay on the target policy.",
-                },
-                {
-                  key: "undo",
-                  when: "Undo",
-                  what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
-                },
-              ]}
-            />
+            <ConsequenceList items={idpMappingDeleteConsequences(shownDelete.id)} />
           ) : null}
           {shownDeleteError ? <ProblemText>{shownDeleteError}</ProblemText> : null}
           <DialogFooter>

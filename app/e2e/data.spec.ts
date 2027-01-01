@@ -3455,7 +3455,7 @@ test("admin creates, previews, and compiles IdP data-acl mappings with provenanc
       ),
     })
   })
-  await goDataPage(page, "Buckets", "/data/buckets?realm=office")
+  await page.goto("/data/buckets?realm=office")
   const bucketsView = isMobile(page)
     ? page.getByRole("list", { name: "Buckets" })
     : page.getByRole("table")
@@ -3473,7 +3473,7 @@ test("admin creates, previews, and compiles IdP data-acl mappings with provenanc
   )
 })
 
-test("manager sees IdP provenance badges and wizard warning with zero /idp requests on Data policies", async ({ page }) => {
+test("manager sees IdP-managed indicator and wizard warning with zero /idp requests and no group/connector leak on Data policies", async ({ page }) => {
   await asRole(page, "manager")
   const idpRequests: string[] = []
   page.on("request", (req) => {
@@ -3493,13 +3493,8 @@ test("manager sees IdP provenance badges and wizard warning with zero /idp reque
       acl.bucket === "ops-backups"
         ? {
             ...acl,
-            idpProvenance: [
-              {
-                mappingId: "33333333-3333-4333-8333-333333333333",
-                groupName: "finance-readers",
-                connectorName: "contoso-entra",
-              },
-            ],
+            sourceIdpRuleId: null,
+            idpProvenance: [],
             spec: {
               ...(acl.spec as Record<string, unknown>),
               rules: [
@@ -3530,11 +3525,14 @@ test("manager sees IdP provenance badges and wizard warning with zero /idp reque
   const opsRow = isMobile(page)
     ? overridesView.getByRole("listitem").filter({ hasText: "ops-backups" })
     : overridesView.locator("tbody tr").filter({ hasText: "ops-backups" })
-  await expect(opsRow.getByText("IdP: finance-readers")).toBeVisible()
+  await expect(opsRow.getByText("IdP rule")).toBeVisible()
+  await expect(page.getByText("finance-readers")).toHaveCount(0)
+  await expect(page.getByText("contoso-entra")).toHaveCount(0)
 
   await opsRow.getByRole("button", { name: "Edit policy" }).click()
   const wizard = dialog(page, /Access policy for ops-backups/)
   await wizard.getByRole("button", { name: "Next" }).click()
+  await expect(wizard.getByText("IdP-managed rules")).toBeVisible()
   await expect(wizard.getByText(/will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
   await expect(wizard.getByText("IdP rule")).toBeVisible()
   expect(idpRequests).toEqual([])
@@ -3550,6 +3548,7 @@ test("Data policies IdP panel shows calm disabled notice when overlay.idpConnect
   await page.goto("/data/policies?realm=office")
   const panel = page.getByTestId("idp-policy-mappings-panel")
   await expect(panel).toBeVisible()
+  await expect(panel.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
   await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
 })
 

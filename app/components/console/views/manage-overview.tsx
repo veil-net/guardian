@@ -150,10 +150,11 @@ function IdpSummaryCard() {
         {status.isPending ? (
           <Loading label="Loading IdP connector status…" lines={1} className="p-0" />
         ) : status.error ? (
-          <ReadError title="IdP status could not be loaded" error={status.error.message} />
+          <ReadError title="IdP status could not be loaded" error={status.error} retry={status} />
         ) : !status.data.enabled ? (
-          <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            IdP connectors disabled (overlay.idpConnectors=false)
+          <div className="border border-border bg-muted/40 px-3 py-2 text-xs text-foreground/60">
+            IdP connectors disabled (<code className="font-mono">GUARDIAN_IDP_CONNECTORS=on</code> /{" "}
+            <code className="font-mono">overlay.idpConnectors=false</code>)
           </div>
         ) : (
           <FactFlow

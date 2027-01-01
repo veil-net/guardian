@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, openPage, productPages, test, toast } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, isMobile, openPage, productPages, test, toast } from "./fixtures"
 
 /**
  * Manage's overview over the fixture deployment: six people (one pending
@@ -236,6 +236,35 @@ test("Identity provider & integrations card shows live counts and calm disabled 
     })
   })
   await page.reload()
-  await expect(idpCard).toContainText("IdP connectors disabled (overlay.idpConnectors=false)")
+  await expect(idpCard).toContainText("GUARDIAN_IDP_CONNECTORS=on")
+  await expect(idpCard).toContainText("overlay.idpConnectors=false")
   await expect(idpCard.getByRole("alert")).toHaveCount(0)
+})
+
+test("Identity provider & integrations card shows HTTP 503 with Retry and stays hidden for manager", async ({ page }) => {
+  expectRefusal(page, 503)
+  let fail = true
+  await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+    if (fail) {
+      fail = false
+      await route.fulfill({ status: 503, json: { statusCode: 503, message: "IdP backend offline" } })
+      return
+    }
+    await route.continue()
+  })
+  await page.goto("/manage")
+  const idpCard = card(page, "Identity provider & integrations")
+  await expect(idpCard.getByRole("alert")).toContainText("HTTP 503")
+  await idpCard.getByRole("button", { name: "Retry" }).click()
+  await expect(idpCard).toContainText(/Connectors\s*1/)
+
+  const idpCalls: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/guardian/idp/")) idpCalls.push(req.url())
+  })
+  await asRole(page, "manager")
+  await page.goto("/manage")
+  await expect(page.getByRole("heading", { level: 1, name: "Manage" })).toBeVisible()
+  await expect(page.getByText("Identity provider & integrations")).toHaveCount(0)
+  expect(idpCalls).toEqual([])
 })

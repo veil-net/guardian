@@ -200,8 +200,7 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await viewOf("Policy mappings").getByRole("button", { name: /Delete mapping / }).first().click()
     const mappingDialog = dialog(page, "Delete policy mapping")
     await expect(mappingDialog).toBeVisible()
-    await expect(mappingDialog).toContainText("Refused if the target policy is paused (nothing removed, mapping kept).")
-    await expect(mappingDialog).toContainText("Otherwise removes this mapping's compiled rules from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).")
+    await expect(mappingDialog).toContainText(/Refused if the target policy is paused \(nothing removed, mapping kept\)\. Otherwise removes this mapping's compiled rules \(idp-[0-9a-f]{8}-\*\) from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping \(in which case the empty policy stays\)\./)
     await expect(mappingDialog).not.toContainText("409")
     await expect(mappingDialog).toContainText("Cannot be undone")
     await expect(mappingDialog).not.toContainText("remain until replaced or removed")
@@ -275,7 +274,14 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(sentinelRow).toBeVisible()
   })
 
-  test("auditor has read-only access without mutation buttons", async ({ page }) => {
+  test("auditor has read-only access without mutation buttons or dry-run compile calls", async ({ page }) => {
+    const dryRunCalls: string[] = []
+    page.on("request", (req) => {
+      const u = new URL(req.url())
+      if (req.method() === "POST" && u.pathname.endsWith("/compile") && u.searchParams.get("dryRun") === "true") {
+        dryRunCalls.push(req.url())
+      }
+    })
     await asRole(page, "auditor")
     await page.goto("/manage/integrations")
     await expect(page.getByRole("heading", { name: "Integrations" })).toBeVisible()
@@ -283,6 +289,11 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(connectors.getByText("contoso-entra")).toBeVisible()
     await expect(page.getByRole("button", { name: /Add connector/i })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Sync" })).toHaveCount(0)
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const mappings = isMobile(page) ? page.getByRole("list", { name: "Policy mappings" }) : page.locator("table")
+    await expect(mappings.getByText("finance-readers")).toBeVisible()
+    await expect(mappings.getByRole("button", { name: "Compile" })).toHaveCount(0)
+    expect(dryRunCalls).toEqual([])
   })
 
   test("manager cannot access Integrations", async ({ page }) => {
@@ -568,5 +579,183 @@ test.describe("Manage -> Integrations (PR 5)", () => {
 
     await page.getByRole("button", { name: "Clear filters" }).first().click()
     await expect(viewOf("Policy mappings").getByText("finance-readers")).toBeVisible()
+  })
+
+  test("lazy tab fetches, filtered Refresh keys, duplicate groups, disabled view, preview race, compile pending guard, realm href, custom proto/port aliases, and connector cache invalidation", async ({
+    page,
+  }) => {
+    const viewOf = (listName: string) =>
+      isMobile(page) ? page.getByRole("list", { name: listName }) : page.locator("table")
+    const dupKeyErrors: string[] = []
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && msg.text().includes("same key")) dupKeyErrors.push(msg.text())
+    })
+
+    // 1. Default tab loads only status + connectors (not links/mappings/settings/siem).
+    const initialPaths: string[] = []
+    const trackInitial = (req: { url: () => string }) => {
+      const p = new URL(req.url()).pathname
+      if (p.startsWith("/api/guardian/idp/")) initialPaths.push(p)
+    }
+    page.on("request", trackInitial)
+    await page.goto("/manage/integrations")
+    await expect(viewOf("IdP connectors").getByText("contoso-entra")).toBeVisible()
+    await page.waitForTimeout(250)
+    page.off("request", trackInitial)
+    expect(initialPaths).toContain("/api/guardian/idp/status")
+    expect(initialPaths).toContain("/api/guardian/idp/connectors")
+    expect(initialPaths.some((p) => p.endsWith("/links") || p.endsWith("/mappings") || p.endsWith("/settings") || p.endsWith("/siem"))).toBe(false)
+
+    // 2. Duplicate groups in Identity links render without React duplicate-key console error,
+    //    and Refresh while filtered refetches the exact filtered URL.
+    await page.route(/\/api\/guardian\/idp\/links(\?.*)?$/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      const resp = await route.fetch()
+      const rows = (await resp.json()) as Array<Record<string, unknown>>
+      await route.fulfill({
+        status: resp.status(),
+        json: rows.map((r) => ({ ...r, groups: ["eng", "eng", "secops-admins"] })),
+      })
+    })
+    await page.getByRole("tab", { name: "Identity links" }).click()
+    await expect(viewOf("Identity links").getByText("alice@contoso.example")).toBeVisible()
+    const connId = "11111111-1111-4111-8111-111111111111"
+    const linkFilterResp = page.waitForResponse((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/links" && u.searchParams.get("connectorId") === connId
+    })
+    await page.getByLabel("Filter links by connector").selectOption(connId)
+    await linkFilterResp
+    const linkRefreshResp = page.waitForResponse((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/links" && u.searchParams.get("connectorId") === connId
+    })
+    await page.getByRole("button", { name: "Refresh identity links" }).click()
+    await linkRefreshResp
+    expect(dupKeyErrors).toEqual([])
+    await page.unroute(/\/api\/guardian\/idp\/links(\?.*)?$/)
+
+    // 3. Policy mappings: filtered Refresh, custom proto 47 + portStart/portEnd + omitted proto,
+    //    preview race guard (Compile now disabled while dryRun=true pending), ?realm= targetHref,
+    //    and Compile button pending guard.
+    await page.route(/\/api\/guardian\/idp\/mappings(\?.*)?$/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      const resp = await route.fetch()
+      const rows = (await resp.json()) as Array<Record<string, unknown>>
+      await route.fulfill({
+        status: resp.status(),
+        json: rows.map((m) =>
+          m.targetKind === "network-rules"
+            ? { ...m, specTemplate: { action: "allow", proto: 47, portStart: 8000, portEnd: 8010, priority: 120 } }
+            : m,
+        ),
+      })
+    })
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await expect(viewOf("Policy mappings").getByText("secops-admins")).toBeVisible()
+    const mapFilterResp = page.waitForResponse((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/mappings" && u.searchParams.get("connectorId") === connId
+    })
+    await page.getByLabel("Filter mappings by connector").selectOption(connId)
+    await mapFilterResp
+    const mapRefreshResp = page.waitForResponse((r) => {
+      const u = new URL(r.url())
+      return u.pathname === "/api/guardian/idp/mappings" && u.searchParams.get("connectorId") === connId
+    })
+    await page.getByRole("button", { name: "Refresh policy mappings" }).click()
+    await mapRefreshResp
+
+    // Edit dialog preserves proto 47 and portStart/portEnd values.
+    await viewOf("Policy mappings").getByRole("button", { name: "Edit mapping secops-admins" }).click()
+    const editDlg = dialog(page, "Edit policy mapping")
+    await expect(editDlg.getByLabel("Protocol")).toHaveValue("47")
+    await expect(editDlg.getByLabel("Protocol")).toContainText("Protocol 47")
+    await expect(editDlg.getByLabel("Port min (blank = any)")).toHaveValue("8000")
+    await expect(editDlg.getByLabel("Port max (blank = same as min)")).toHaveValue("8010")
+    await editDlg.getByRole("button", { name: "Cancel" }).click()
+    await expect(editDlg).toHaveCount(0)
+
+    // Dry-run preview holds pending -> Compile now disabled until resolved; targetHref includes ?realm=.
+    let releasePreview: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/, async (route) => {
+      await new Promise<void>((resolve) => {
+        releasePreview = resolve
+      })
+      await route.continue()
+    })
+    const secopsMapRow = isMobile(page)
+      ? viewOf("Policy mappings").getByRole("listitem").filter({ hasText: "secops-admins" })
+      : viewOf("Policy mappings").locator("tbody tr").filter({ hasText: "secops-admins" })
+    await secopsMapRow.getByRole("button", { name: "Preview" }).click()
+    const previewDlg = dialog(page, "Dry-run compile preview")
+    await expect(previewDlg).toBeVisible()
+    await expect(previewDlg.getByRole("button", { name: "Compile now" })).toBeDisabled()
+    await expect(previewDlg.getByRole("link", { name: "Open policy screen" })).toHaveAttribute(
+      "href",
+      /\/network\/policies\?realm=/,
+    )
+    await expect.poll(() => releasePreview).not.toBeNull()
+    releasePreview!()
+    await expect(previewDlg.getByRole("button", { name: "Compile now" })).toBeEnabled()
+    await previewDlg.getByRole("button", { name: "Close" }).first().click()
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/)
+    await page.unroute(/\/api\/guardian\/idp\/mappings(\?.*)?$/)
+
+    // Compile button disables + shows Compiling… while compiling.
+    let releaseCompile: (() => void) | null = null
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/, async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseCompile = resolve
+      })
+      await route.continue()
+    })
+    await secopsMapRow.getByRole("button", { name: "Compile" }).click()
+    await expect(secopsMapRow.getByRole("button", { name: "Compiling…" })).toBeDisabled()
+    await expect.poll(() => releaseCompile).not.toBeNull()
+    releaseCompile!()
+    await expect(secopsMapRow.getByRole("button", { name: "Compile" })).toBeEnabled()
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+\/compile$/)
+
+    // 4. updateConnector invalidates cached /data and /policies queries.
+    const primeData = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/data/cluster")
+    await openPage(page, "Data")
+    await primeData
+    const primePolicies = page.waitForResponse((r) => /\/api\/guardian\/realms\/[^/]+\/policies$/.test(new URL(r.url()).pathname))
+    await openPage(page, "Network", "Policies")
+    await primePolicies
+
+    await openPage(page, "Manage", "Integrations")
+    await expect(viewOf("IdP connectors").getByText("contoso-entra")).toBeVisible()
+    await viewOf("IdP connectors").getByRole("button", { name: "Edit connector contoso-entra" }).click()
+    const connDlg = dialog(page, "Edit IdP connector")
+    await connDlg.getByLabel("Name").fill("contoso-renamed")
+    await connDlg.getByRole("button", { name: "Save changes" }).click()
+    await expect(connDlg).toHaveCount(0)
+    await expect(viewOf("IdP connectors").getByText("contoso-renamed")).toBeVisible()
+
+    // Navigate back to Network Policies -> policies query refetches immediately (invalidated!).
+    const refetchedPolicies = page.waitForResponse((r) => /\/api\/guardian\/realms\/[^/]+\/policies$/.test(new URL(r.url()).pathname))
+    await openPage(page, "Network", "Policies")
+    await refetchedPolicies
+
+    // 5. /manage/integrations with enabled: false renders calm disabled state.
+    await page.route(/\/api\/guardian\/idp\/status$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        json: { enabled: false, connectorCount: 0, activeLinks: 0, activeMappings: 0 },
+      })
+    })
+    await page.goto("/manage/integrations")
+    await expect(page.getByText("Air-gapped offline mode active")).toBeVisible()
+    await expect(page.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
+    await expect(page.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
+    await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0)
   })
 })

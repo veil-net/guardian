@@ -122,13 +122,20 @@ test("admin previews and compiles IdP network mapping, resolves node name + UPN,
   await preview.getByRole("button", { name: "Compile now" }).click()
   await expect(preview).toBeHidden()
 
-  // Compiled provenance banner + rule badge + resolved node name and UPN.
+  // Compiled provenance banner + rule badge + resolved node name and UPN (rule itself never carries groupName).
   await expect(page.getByText("IdP-managed rules")).toBeVisible()
   await expect(page.getByText("IdP: secops-admins")).toBeVisible()
   const rulesTable = page.getByRole("table").first()
-  const idpRuleRow = rulesTable.locator("tbody tr").filter({ hasText: "secops-admins" })
+  const idpRuleRow = rulesTable.locator("tbody tr").filter({ hasText: "idp-33333333-1" })
   await expect(idpRuleRow.getByText("IdP rule")).toBeVisible()
   await expect(idpRuleRow.getByText(/genesis-1 \(alice@contoso\.example\)/)).toBeVisible()
+  await expect(idpRuleRow).not.toContainText("secops-admins")
+
+  // Pause/resume toggle on idp-* rule warns that manual edits will be overwritten on next compile.
+  await idpRuleRow.getByRole("button", { name: /^Active \(idp-33333333-1\): pause$/ }).click()
+  await expect(page.getByText(/manual edits to idp-\* rules will be overwritten on next compile/i)).toBeVisible()
+  await idpRuleRow.getByRole("button", { name: /^Paused \(idp-33333333-1\): resume$/ }).click()
+  await expect(page.getByText(/manual edits to idp-\* rules will be overwritten on next compile/i)).toBeVisible()
 
   // Edit dialog warns before modifying IdP-compiled rule.
   await idpRuleRow.getByRole("button", { name: /^Edit / }).click()
@@ -147,7 +154,7 @@ test("admin previews and compiles IdP network mapping, resolves node name + UPN,
   expect(consoleErrors.filter((t) => t.includes("same key"))).toEqual([])
 })
 
-test("manager sees IdP provenance, node name resolution, and edit warning with zero /idp requests on Network policies @desktop", async ({
+test("manager sees IdP-managed indicator, node name resolution, and edit warning with zero /idp requests and no group/connector leak @desktop", async ({
   page,
 }) => {
   await asRole(page, "manager")
@@ -177,19 +184,13 @@ test("manager sees IdP provenance, node name resolution, and edit warning with z
       p.kind === "rules" && p.targetKey === ""
         ? {
             ...p,
-            idpProvenance: [
-              {
-                mappingId: "33333333-3333-4333-8333-333333333334",
-                groupName: "secops-admins",
-                connectorName: "contoso-entra",
-              },
-            ],
+            sourceIdpRuleId: null,
+            idpProvenance: [],
             spec: {
               ...(p.spec as Record<string, unknown>),
               rules: [
                 {
                   id: "idp-33333333-1",
-                  name: "secops-admins compiled",
                   enabled: true,
                   action: "allow",
                   peerKind: "id",
@@ -213,8 +214,10 @@ test("manager sees IdP provenance, node name resolution, and edit warning with z
   await page.goto("/network/policies?realm=office")
   await expect(page.getByRole("heading", { level: 1, name: "Network policies" })).toBeVisible()
   await expect(page.getByTestId("idp-policy-mappings-panel")).toHaveCount(0)
-  await expect(page.getByText("IdP: secops-admins")).toBeVisible()
-  const idpRuleRow = page.getByRole("table").locator("tbody tr").filter({ hasText: "secops-admins compiled" })
+  await expect(page.getByText("IdP-managed rules").first()).toBeVisible()
+  await expect(page.getByText("secops-admins")).toHaveCount(0)
+  await expect(page.getByText("contoso-entra")).toHaveCount(0)
+  const idpRuleRow = page.getByRole("table").locator("tbody tr").filter({ hasText: "idp-33333333-1" })
   await expect(idpRuleRow.getByText("IdP rule")).toBeVisible()
   if (officeNodeName) {
     await expect(idpRuleRow.getByText(officeNodeName, { exact: true })).toBeVisible()
@@ -223,6 +226,30 @@ test("manager sees IdP provenance, node name resolution, and edit warning with z
   const editDlg = dialog(page, "Edit access rule")
   await expect(editDlg.getByText(/Manual changes will be overwritten the next time the IdP mapping compiles/i)).toBeVisible()
   expect(idpRequests).toEqual([])
+})
+
+test("IdpPolicyMappingsPanel fetches /idp/links lazily only when Preview is clicked @desktop", async ({
+  page,
+}) => {
+  const linkRequests: string[] = []
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname === "/api/guardian/idp/links") {
+      linkRequests.push(req.url())
+    }
+  })
+
+  // Test on /data/policies?realm=g so the parent view does not independently call useIdpLinks
+  // (Network policies intentionally calls useIdpLinks for rule-row UPN enrichment).
+  await page.goto("/data/policies?realm=g")
+  const panel = page.getByTestId("idp-policy-mappings-panel")
+  await expect(panel).toBeVisible()
+  await expect(panel.locator("tbody tr").filter({ hasText: "finance-readers" })).toBeVisible()
+  expect(linkRequests).toEqual([])
+
+  await panel.locator("tbody tr").filter({ hasText: "finance-readers" }).getByRole("button", { name: "Preview" }).click()
+  await expect(dialog(page, "Dry-run compile preview")).toBeVisible()
+  await expect.poll(() => linkRequests.length).toBeGreaterThanOrEqual(1)
+  expect(linkRequests.some((u) => new URL(u).searchParams.get("connectorId") === "11111111-1111-4111-8111-111111111111")).toBe(true)
 })
 
 test("Network policies IdP panel shows calm disabled notice when overlay.idpConnectors is off @desktop", async ({
@@ -237,5 +264,6 @@ test("Network policies IdP panel shows calm disabled notice when overlay.idpConn
   await page.goto("/network/policies?realm=office")
   const panel = page.getByTestId("idp-policy-mappings-panel")
   await expect(panel).toBeVisible()
+  await expect(panel.getByText(/GUARDIAN_IDP_CONNECTORS=on/)).toBeVisible()
   await expect(panel.getByText(/overlay\.idpConnectors=true/)).toBeVisible()
 })

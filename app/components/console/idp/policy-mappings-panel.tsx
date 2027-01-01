@@ -99,17 +99,99 @@ function summarizeTemplate(targetKind: IdpMappingTargetKind, tmpl: Record<string
     const jit = tmpl.requireJitDekWrap === true ? " · JIT" : ""
     return `${action} · ${ops}${prefix}${jit} · prio ${priority}`
   }
-  const proto = typeof tmpl.proto === "number" ? tmpl.proto : 0
+  const proto = typeof tmpl.proto === "number" ? tmpl.proto : 6
   const protoName = PROTO_LABEL[proto] ?? `Proto ${proto}`
-  const pMin = typeof tmpl.portMin === "number" ? tmpl.portMin : 0
-  const pMax = typeof tmpl.portMax === "number" ? tmpl.portMax : pMin
+  const rawMin = tmpl.portMin ?? tmpl.portStart
+  const rawMax = tmpl.portMax ?? tmpl.portEnd
+  const pMin = typeof rawMin === "number" ? rawMin : 0
+  const pMax = typeof rawMax === "number" ? rawMax : pMin
   const svc = pMin === 0 && pMax === 0 ? protoName : pMin === pMax ? `${protoName}/${pMin}` : `${protoName}/${pMin}-${pMax}`
   const dst = typeof tmpl.dstPrefix === "string" && tmpl.dstPrefix ? ` · ${tmpl.dstPrefix}` : " · any dst"
   return `${action} · ${svc}${dst} · prio ${priority}`
 }
 
 function mappingRulePrefix(mappingId: string): string {
-  return `idp-${mappingId.slice(0, 8)}-`
+  return `idp-${mappingId.slice(0, 8).toLowerCase()}-`
+}
+
+export function idpMappingDeleteConsequences(mappingId?: string) {
+  const prefixText = mappingId ? ` (${mappingRulePrefix(mappingId)}*)` : ""
+  return [
+    {
+      key: "now",
+      when: "Now",
+      what: `Refused if the target policy is paused (nothing removed, mapping kept). Otherwise removes this mapping's compiled rules${prefixText} from the active target policy; if no rules remain, deletes the policy unless it is explicitly default-allow and was not created by this mapping (in which case the empty policy stays).`,
+    },
+    {
+      key: "kept",
+      when: "Kept",
+      what: "Rules owned by other mappings or authored manually stay on the target policy.",
+    },
+    {
+      key: "undo",
+      when: "Undo",
+      what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
+    },
+  ]
+}
+
+export function DeleteMappingDialog({
+  mapping,
+  pending,
+  error,
+  onOpenChange,
+  onConfirm,
+}: {
+  mapping: { id: string; groupName: string } | null
+  pending: boolean
+  error: string | null
+  onOpenChange: (open: boolean) => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog
+      open={Boolean(mapping)}
+      onOpenChange={(o) => {
+        if (!o && !pending) onOpenChange(false)
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Delete policy mapping</DialogTitle>
+          <DialogDescription>
+            This deletes the policy mapping for{" "}
+            <span className="font-mono font-medium text-foreground">{mapping?.groupName}</span>.
+          </DialogDescription>
+        </DialogHeader>
+        <ConsequenceList items={idpMappingDeleteConsequences(mapping?.id)} />
+        {error ? <ProblemText>{error}</ProblemText> : null}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() => {
+              if (!pending) onOpenChange(false)
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={pending}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={onConfirm}
+          >
+            {pending && <Spinner data-icon="inline-start" aria-hidden />}
+            {pending ? "Deleting…" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function targetDisplayLabel(targetKind: IdpMappingTargetKind, targetKey: string): string {
@@ -120,11 +202,13 @@ function targetDisplayLabel(targetKind: IdpMappingTargetKind, targetKey: string)
 export function IdpProvenanceBadge({
   provenance,
   ruleId,
+  hasIdpRules = false,
   compact = false,
   className,
 }: {
   provenance?: readonly IdpPolicyProvenance[]
   ruleId?: string | null
+  hasIdpRules?: boolean
   compact?: boolean
   className?: string
 }) {
@@ -178,7 +262,9 @@ export function IdpProvenanceBadge({
     )
   }
 
-  if (isIdpRuleId(ruleId)) {
+  if (isIdpRuleId(ruleId) || hasIdpRules) {
+    const isSingleRule = isIdpRuleId(ruleId)
+    const label = isSingleRule || compact ? "IdP rule" : "IdP-managed rules"
     return (
       <Tooltip>
         <TooltipTrigger
@@ -187,12 +273,14 @@ export function IdpProvenanceBadge({
               variant="outline"
               className={cn(toneBadge.muted, "font-normal", className)}
             >
-              IdP rule
+              {label}
             </Badge>
           }
         />
         <TooltipContent>
-          This rule ID matches the IdP compiler prefix (idp-********-*) and may be overwritten on the next mapping compile.
+          {isSingleRule
+            ? "This rule ID matches the IdP compiler prefix (idp-********-*) and may be overwritten on the next mapping compile."
+            : "This policy contains rules matching the IdP compiler prefix (idp-********-*) that may be overwritten on the next mapping compile."}
         </TooltipContent>
       </Tooltip>
     )
@@ -226,11 +314,20 @@ export function IdpMappingDialog({
   editing = null,
   onSaved,
 }: IdpMappingDialogProps) {
+  const mut = useIdpMutations()
+  const saving = mut.createMapping.isPending || mut.updateMapping.isPending
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && saving) return
+        onOpenChange(next)
+      }}
+    >
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <IdpMappingDialogForm
           key={`${open ? "open" : "closed"}:${editing?.id ?? "new"}:${defaultRealmId ?? ""}:${defaultTargetKind}:${defaultTargetKey}`}
+          mut={mut}
           connectors={connectors}
           realms={realms}
           defaultRealmId={defaultRealmId}
@@ -246,7 +343,10 @@ export function IdpMappingDialog({
   )
 }
 
+const KNOWN_PROTO_VALUES = new Set(["0", "1", "6", "17"])
+
 function IdpMappingDialogForm({
+  mut,
   connectors,
   realms,
   defaultRealmId,
@@ -257,6 +357,7 @@ function IdpMappingDialogForm({
   onClose,
   onSaved,
 }: {
+  mut: ReturnType<typeof useIdpMutations>
   connectors: readonly IdpConnectorView[]
   realms: readonly { id: string; name: string }[]
   defaultRealmId?: string
@@ -267,7 +368,13 @@ function IdpMappingDialogForm({
   onClose: () => void
   onSaved?: (mapping: IdpPolicyMappingView) => void
 }) {
-  const mut = useIdpMutations()
+  const mountedRef = React.useRef(true)
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const isEditing = Boolean(editing)
   const tmpl = editing?.specTemplate ?? {}
 
@@ -308,16 +415,25 @@ function IdpMappingDialogForm({
   const [dstPrefix, setDstPrefix] = React.useState(
     typeof tmpl.dstPrefix === "string" ? tmpl.dstPrefix : "",
   )
+  const rawPortMin = tmpl.portMin ?? tmpl.portStart
+  const rawPortMax = tmpl.portMax ?? tmpl.portEnd
   const [proto, setProto] = React.useState(
-    String(typeof tmpl.proto === "number" ? tmpl.proto : 6),
+    typeof tmpl.proto === "number" ? String(tmpl.proto) : "6",
   )
   const [portMin, setPortMin] = React.useState(
-    typeof tmpl.portMin === "number" && tmpl.portMin > 0 ? String(tmpl.portMin) : "",
+    typeof rawPortMin === "number" && rawPortMin > 0 ? String(rawPortMin) : "",
   )
   const [portMax, setPortMax] = React.useState(
-    typeof tmpl.portMax === "number" && tmpl.portMax > 0 ? String(tmpl.portMax) : "",
+    typeof rawPortMax === "number" && rawPortMax > 0 ? String(rawPortMax) : "",
   )
   const [error, setError] = React.useState<string | null>(null)
+  const protoNumForOption = Number(proto)
+  const hasCustomProto =
+    proto.trim() !== "" &&
+    Number.isInteger(protoNumForOption) &&
+    protoNumForOption >= 0 &&
+    protoNumForOption <= 255 &&
+    !KNOWN_PROTO_VALUES.has(proto)
 
   const pending = mut.createMapping.isPending || mut.updateMapping.isPending
   const showBridgeAdminWarn =
@@ -389,8 +505,10 @@ function IdpMappingDialogForm({
           id: editing.id,
           body: { enabled, specTemplate },
         })
-        onSaved?.(saved)
-        onClose()
+        if (mountedRef.current) {
+          onSaved?.(saved)
+          onClose()
+        }
         return
       }
       const trimmedGroup = groupName.trim()
@@ -411,10 +529,14 @@ function IdpMappingDialogForm({
         enabled,
         specTemplate,
       })
-      onSaved?.(saved)
-      onClose()
+      if (mountedRef.current) {
+        onSaved?.(saved)
+        onClose()
+      }
     } catch (err) {
-      setError(errMsg(err, isEditing ? "Failed to update policy mapping." : "Failed to create policy mapping."))
+      if (mountedRef.current) {
+        setError(errMsg(err, isEditing ? "Failed to update policy mapping." : "Failed to create policy mapping."))
+      }
     }
   }
 
@@ -621,6 +743,9 @@ function IdpMappingDialogForm({
                   <NativeSelectOption value="17">UDP (17)</NativeSelectOption>
                   <NativeSelectOption value="1">ICMP (1)</NativeSelectOption>
                   <NativeSelectOption value="0">Any (0)</NativeSelectOption>
+                  {hasCustomProto && (
+                    <NativeSelectOption value={proto}>Protocol {proto}</NativeSelectOption>
+                  )}
                 </NativeSelect>
               </Field>
             </div>
@@ -688,6 +813,7 @@ export interface IdpCompilePreviewDialogProps {
   mapping: IdpPolicyMappingView | null
   connectorName?: string
   links?: readonly IdpIdentityLinkView[]
+  linksError?: Error | null
   nodes?: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
   onOpenChange: (open: boolean) => void
@@ -699,6 +825,7 @@ export function IdpCompilePreviewDialog({
   mapping,
   connectorName,
   links = [],
+  linksError = null,
   nodes = [],
   canWrite,
   onOpenChange,
@@ -714,6 +841,7 @@ export function IdpCompilePreviewDialog({
             mapping={mapping}
             connectorName={connectorName}
             links={links}
+            linksError={linksError}
             nodes={nodes}
             canWrite={canWrite}
             onClose={() => onOpenChange(false)}
@@ -730,6 +858,7 @@ function IdpCompilePreviewBody({
   mapping,
   connectorName,
   links,
+  linksError,
   nodes,
   canWrite,
   onClose,
@@ -739,43 +868,43 @@ function IdpCompilePreviewBody({
   mapping: IdpPolicyMappingView
   connectorName?: string
   links: readonly IdpIdentityLinkView[]
+  linksError: Error | null
   nodes: readonly { id: string; name: string; anchor?: string; anchorId?: string }[]
   canWrite: boolean
   onClose: () => void
   onCompiled?: (result: IdpCompilePreview) => void
   targetHref?: string
 }) {
-  const mut = useIdpMutations()
-  const { mutate: runCompile } = mut.compileMapping
+  // Isolate dry-run preview from Compile now so callbacks and pending states never collide.
+  const { mutate: runPreview } = useIdpMutations().compileMapping
+  const { mutate: runCompile } = useIdpMutations().compileMapping
   const [preview, setPreview] = React.useState<IdpCompilePreview | null>(null)
   const [previewError, setPreviewError] = React.useState<string | null>(null)
-  const [loadingPreview, setLoadingPreview] = React.useState(canWrite)
   const [compiling, setCompiling] = React.useState(false)
   const [compileError, setCompileError] = React.useState<string | null>(null)
+  const loadingPreview = canWrite && !preview && !previewError
 
   React.useEffect(() => {
     if (!canWrite) return
     let active = true
-    runCompile(
+    runPreview(
       { id: mapping.id, dryRun: true },
       {
         onSuccess: (res) => {
           if (!active) return
           setPreview(res)
           setPreviewError(null)
-          setLoadingPreview(false)
         },
         onError: (err) => {
           if (!active) return
           setPreviewError(errMsg(err, "Failed to run dry-run compile preview."))
-          setLoadingPreview(false)
         },
       },
     )
     return () => {
       active = false
     }
-  }, [canWrite, mapping.id, runCompile])
+  }, [canWrite, mapping.id, runPreview])
 
   const rulePrefix = `${mappingRulePrefix(mapping.id)}*`
   const tmpl = mapping.specTemplate
@@ -940,6 +1069,12 @@ function IdpCompilePreviewBody({
           </div>
         ) : null}
 
+        {linksError ? (
+          <ProblemText>
+            Could not load identity links for UPN/posture enrichment: {errMsg(linksError, "request failed.")}
+          </ProblemText>
+        ) : null}
+
         {compileError ? <ProblemText>{compileError}</ProblemText> : null}
       </div>
 
@@ -955,7 +1090,7 @@ function IdpCompilePreviewBody({
         {canWrite && (
           <Button
             type="button"
-            disabled={!mapping.enabled || compiling}
+            disabled={!mapping.enabled || loadingPreview || compiling}
             onClick={handleCompileNow}
           >
             {compiling && <Spinner data-icon="inline-start" aria-hidden />}
@@ -987,7 +1122,6 @@ export function IdpPolicyMappingsPanel({
   const status = useIdpStatus(canRead)
   const idpEnabled = canRead && status.data?.enabled === true
   const connectors = useIdpConnectors(idpEnabled)
-  const links = useIdpLinks(idpEnabled, { realmId })
   const mappings = useIdpMappings(idpEnabled, { realmId })
   const mut = useIdpMutations()
 
@@ -997,6 +1131,10 @@ export function IdpPolicyMappingsPanel({
   const [deleting, setDeleting] = React.useState<IdpPolicyMappingView | null>(null)
   const [deleteError, setDeleteError] = React.useState<string | null>(null)
   const deleteInFlightRef = React.useRef(false)
+  const links = useIdpLinks(
+    idpEnabled && canWrite && Boolean(previewing),
+    previewing ? { realmId, connectorId: previewing.connectorId } : { realmId },
+  )
 
   if (!canRead) return null
 
@@ -1045,7 +1183,7 @@ export function IdpPolicyMappingsPanel({
     }
   }
 
-  const anyError = status.error || connectors.error || links.error || mappings.error
+  const anyError = status.error || connectors.error || mappings.error
 
   return (
     <Card className="gap-0 py-0" data-testid="idp-policy-mappings-panel">
@@ -1080,16 +1218,18 @@ export function IdpPolicyMappingsPanel({
             error={anyError}
             retry={{
               refetch: () =>
-                Promise.all([status.refetch(), connectors.refetch(), links.refetch(), mappings.refetch()]),
-              isFetching: status.isFetching || connectors.isFetching || links.isFetching || mappings.isFetching,
+                Promise.all([status.refetch(), connectors.refetch(), mappings.refetch()]),
+              isFetching: status.isFetching || connectors.isFetching || mappings.isFetching,
             }}
           />
         </div>
       ) : status.data?.enabled === false ? (
         <div className="p-4">
           <div className="border border-border bg-muted/40 px-3 py-2.5 text-xs text-foreground">
-            Enterprise IdP connectors are disabled on this Guardian server. Enable{" "}
-            <code className="font-mono">overlay.idpConnectors=true</code> to compile IdP group memberships into policy rules.
+            Enterprise IdP connectors are disabled on this Guardian server. Set{" "}
+            <code className="font-mono">GUARDIAN_IDP_CONNECTORS=on</code> in{" "}
+            <code className="font-mono">secrets/.env</code> (or Helm{" "}
+            <code className="font-mono">overlay.idpConnectors=true</code>) to compile IdP group memberships into policy rules.
           </div>
         </div>
       ) : connectors.isPending || mappings.isPending ? (
@@ -1318,6 +1458,7 @@ export function IdpPolicyMappingsPanel({
         mapping={previewing}
         connectorName={previewing ? connectorNameById.get(previewing.connectorId) : undefined}
         links={links.data ?? []}
+        linksError={links.error}
         nodes={g.nodes}
         canWrite={canWrite}
         onOpenChange={(o) => {
@@ -1328,73 +1469,18 @@ export function IdpPolicyMappingsPanel({
         }
       />
 
-      <Dialog
-        open={Boolean(deleting)}
+      <DeleteMappingDialog
+        mapping={deleting}
+        pending={mut.deleteMapping.isPending}
+        error={deleteError}
         onOpenChange={(o) => {
           if (!o && !mut.deleteMapping.isPending && !deleteInFlightRef.current) {
             setDeleteError(null)
             setDeleting(null)
           }
         }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete policy mapping</DialogTitle>
-            <DialogDescription>
-              This deletes the policy mapping for{" "}
-              <span className="font-mono font-medium text-foreground">{deleting?.groupName}</span>.
-            </DialogDescription>
-          </DialogHeader>
-          <ConsequenceList
-            items={[
-              {
-                key: "now",
-                when: "Now",
-                what: deleting
-                  ? `Removes compiled rules matching ${mappingRulePrefix(deleting.id)}* from the target policy (refused if that policy is paused).`
-                  : "Removes this mapping's compiled rules from the target policy.",
-              },
-              {
-                key: "kept",
-                when: "Kept",
-                what: "Rules owned by other mappings or authored manually stay on the target policy.",
-              },
-              {
-                key: "undo",
-                when: "Undo",
-                what: "Cannot be undone. Recreating the mapping requires entering its configuration again and recompiling.",
-              },
-            ]}
-          />
-          {deleteError ? <ProblemText>{deleteError}</ProblemText> : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mut.deleteMapping.isPending}
-              focusableWhenDisabled
-              className="data-disabled:opacity-50"
-              onClick={() => {
-                if (mut.deleteMapping.isPending || deleteInFlightRef.current) return
-                setDeleteError(null)
-                setDeleting(null)
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={mut.deleteMapping.isPending}
-              focusableWhenDisabled
-              className="data-disabled:opacity-50"
-              onClick={() => void handleConfirmDelete()}
-            >
-              {mut.deleteMapping.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-              {mut.deleteMapping.isPending ? "Deleting…" : "Delete"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </Card>
   )
 }

@@ -68,7 +68,7 @@ import {
   type ApiDataFreeze,
 } from "@/lib/guardian/data"
 import { fdate } from "@/lib/guardian/format"
-import { evaluateBucketResidency } from "@/lib/guardian/residency"
+import { evaluateBucketResidency, isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 const parse = (sp: URLSearchParams, realm: string) => ({
@@ -253,8 +253,11 @@ function DataPolicies() {
                       residencyTaints={defaultAcl.spec.residencyTaints}
                       taintsRedacted={defaultAcl.taintsRedacted}
                     />
-                    {defaultAcl.idpProvenance?.length > 0 && (
-                      <IdpProvenanceBadge provenance={defaultAcl.idpProvenance} />
+                    {(defaultAcl.idpProvenance?.length > 0 || defaultAcl.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                      <IdpProvenanceBadge
+                        provenance={defaultAcl.idpProvenance}
+                        hasIdpRules={defaultAcl.spec.rules.some((r) => isIdpRuleId(r.id))}
+                      />
                     )}
                   </div>
                   {defaultResidencyEval ? (
@@ -360,8 +363,12 @@ function DataPolicies() {
                         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           <span className="font-mono tabular-nums">{a.spec.rules.length} rule{a.spec.rules.length === 1 ? "" : "s"}</span>
                           <span>· {a.notAfter ? fdate(a.notAfter) : "No expiry"}</span>
-                          {a.idpProvenance?.length > 0 && (
-                            <IdpProvenanceBadge provenance={a.idpProvenance} compact />
+                          {(a.idpProvenance?.length > 0 || a.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                            <IdpProvenanceBadge
+                              provenance={a.idpProvenance}
+                              hasIdpRules={a.spec.rules.some((r) => isIdpRuleId(r.id))}
+                              compact
+                            />
                           )}
                           {a.spec.requireJitDekWrap && <Badge variant="secondary" className={softBadge}>JIT DEK</Badge>}
                           {(a.spec.canaryBucket || a.spec.canaryPrefixes.length > 0) && (
@@ -434,8 +441,12 @@ function DataPolicies() {
                           <TableCell className={tableCell}>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-medium">{a.bucket}</span>
-                              {a.idpProvenance?.length > 0 && (
-                                <IdpProvenanceBadge provenance={a.idpProvenance} compact />
+                              {(a.idpProvenance?.length > 0 || a.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                                <IdpProvenanceBadge
+                                  provenance={a.idpProvenance}
+                                  hasIdpRules={a.spec.rules.some((r) => isIdpRuleId(r.id))}
+                                  compact
+                                />
                               )}
                             </div>
                             <div className="font-mono text-xs text-muted-foreground">

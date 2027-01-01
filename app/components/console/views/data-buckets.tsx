@@ -101,7 +101,7 @@ import {
   type ApiDataFreeze,
 } from "@/lib/guardian/data"
 import { fdate, ftime, short } from "@/lib/guardian/format"
-import { evaluateBucketResidency } from "@/lib/guardian/residency"
+import { evaluateBucketResidency, isIdpRuleId } from "@/lib/guardian/residency"
 import { toneBadge } from "@/lib/guardian/tone"
 
 type FilterKind = "all" | "protected" | "unprotected" | "locked" | "canary"
@@ -393,8 +393,12 @@ function DataBuckets() {
                         </div>
                         <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
                           <span>{b.ops24h} ops · {b.refused24h} refused · epoch {b.lastKeyEpoch}</span>
-                          {effAcl && effAcl.idpProvenance?.length > 0 && (
-                            <IdpProvenanceBadge provenance={effAcl.idpProvenance} compact />
+                          {effAcl && (effAcl.idpProvenance?.length > 0 || effAcl.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                            <IdpProvenanceBadge
+                              provenance={effAcl.idpProvenance}
+                              hasIdpRules={effAcl.spec.rules.some((r) => isIdpRuleId(r.id))}
+                              compact
+                            />
                           )}
                           {b.wormLocked && <Badge variant="outline" className={toneBadge.ok}>WORM</Badge>}
                           {b.activeFreezes > 0 && !b.wormLocked && (
@@ -478,8 +482,12 @@ function DataBuckets() {
                         </TableCell>
                         <TableCell className={tableCell}>
                           <div className="flex flex-wrap gap-1.5">
-                            {effAcl && effAcl.idpProvenance?.length > 0 && (
-                              <IdpProvenanceBadge provenance={effAcl.idpProvenance} compact />
+                            {effAcl && (effAcl.idpProvenance?.length > 0 || effAcl.spec.rules.some((r) => isIdpRuleId(r.id))) && (
+                              <IdpProvenanceBadge
+                                provenance={effAcl.idpProvenance}
+                                hasIdpRules={effAcl.spec.rules.some((r) => isIdpRuleId(r.id))}
+                                compact
+                              />
                             )}
                             {b.wormLocked && <Badge variant="outline" className={toneBadge.ok}>WORM</Badge>}
                             {b.activeFreezes > 0 && !b.wormLocked && (
@@ -488,7 +496,7 @@ function DataBuckets() {
                               </Badge>
                             )}
                             {b.canaryEnabled && <Badge variant="outline" className={toneBadge.bad}>Canary</Badge>}
-                            {!(effAcl && effAcl.idpProvenance?.length > 0) && !b.wormLocked && b.activeFreezes === 0 && !b.canaryEnabled && (
+                            {!(effAcl && (effAcl.idpProvenance?.length > 0 || effAcl.spec.rules.some((r) => isIdpRuleId(r.id)))) && !b.wormLocked && b.activeFreezes === 0 && !b.canaryEnabled && (
                               <span className="text-xs text-muted-foreground">—</span>
                             )}
                           </div>
@@ -876,11 +884,14 @@ function BucketSheet({
                         <span>Compartment (taint) selectors are redacted for read-only accounts.</span>
                       </div>
                     )}
-                    {acl.idpProvenance?.length > 0 && (
+                    {(acl.idpProvenance?.length > 0 || acl.spec.rules.some((r) => isIdpRuleId(r.id))) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/40 px-3 py-2 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-foreground/60">Managed by</span>
-                          <IdpProvenanceBadge provenance={acl.idpProvenance} />
+                          <IdpProvenanceBadge
+                            provenance={acl.idpProvenance}
+                            hasIdpRules={acl.spec.rules.some((r) => isIdpRuleId(r.id))}
+                          />
                         </div>
                         <Link href={policiesHref} className={cn(linkText, "text-xs")}>
                           Manage policies &amp; IdP mappings

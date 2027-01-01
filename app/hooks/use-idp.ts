@@ -66,7 +66,7 @@ function idpFilterQuery(filters?: IdpListFilters): string {
   return s ? `?${s}` : ""
 }
 
-function idpFilterKey(base: readonly unknown[], filters?: IdpListFilters): readonly unknown[] {
+export function idpFilterKey(base: readonly unknown[], filters?: IdpListFilters): readonly unknown[] {
   if (!filters || (!filters.connectorId && !filters.realmId)) return base
   return [
     ...base,

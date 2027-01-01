@@ -492,11 +492,11 @@ function PoliciesContent() {
                   </Card>
 
                   <DataPanel>
-                    {rulePolicy && rulePolicy.idpProvenance?.length > 0 && (
+                    {rulePolicy && hasIdpRules && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-4 py-2.5 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">IdP-managed rules</span>
-                          <IdpProvenanceBadge provenance={rulePolicy.idpProvenance} />
+                          <IdpProvenanceBadge provenance={rulePolicy.idpProvenance} hasIdpRules={hasIdpRules} />
                         </div>
                         <span className="text-foreground/60">
                           Manual edits to <code className="font-mono">idp-*</code> rules will be overwritten on the next compile.
@@ -615,7 +615,11 @@ function PoliciesContent() {
                                       size="xs"
                                       aria-label={`${active ? "Active" : "Paused"} (${r.name ?? r.id}): ${active ? "pause" : "resume"}`}
                                       onClick={() =>
-                                        runRuleSave(rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)))
+                                        runRuleSave(
+                                          rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)),
+                                          undefined,
+                                          { warnIdp: isIdpRuleId(r.id) },
+                                        )
                                       }
                                     >
                                       {active ? "Active" : "Paused"}
@@ -722,7 +726,11 @@ function PoliciesContent() {
                                   variant="outline"
                                   size="xs"
                                   onClick={() =>
-                                    runRuleSave(rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)))
+                                    runRuleSave(
+                                      rules.map((x) => (x.id === r.id ? { ...x, enabled: !active } : x)),
+                                      undefined,
+                                      { warnIdp: isIdpRuleId(r.id) },
+                                    )
                                   }
                                 >
                                   {active ? "Active" : "Paused"}

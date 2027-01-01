@@ -1284,11 +1284,14 @@ export function DataPolicyWizard({
                   Add rule
                 </Button>
               </div>
-              {existing && existing.idpProvenance?.length > 0 && (
+              {existing && (existing.idpProvenance?.length > 0 || existing.spec.rules.some((r) => isIdpRuleId(r.id))) && (
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs text-muted-foreground">IdP provenance</span>
-                    <IdpProvenanceBadge provenance={existing.idpProvenance} />
+                    <IdpProvenanceBadge
+                      provenance={existing.idpProvenance}
+                      hasIdpRules={existing.spec.rules.some((r) => isIdpRuleId(r.id))}
+                    />
                   </div>
                   <Callout tone="warn" className="text-xs">
                     This policy contains rules compiled from an IdP group mapping. Editing or removing <code className="font-mono">idp-*</code> rules manually will be overwritten the next time the IdP mapping compiles.
