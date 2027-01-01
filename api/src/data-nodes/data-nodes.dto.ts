@@ -862,6 +862,7 @@ export function toDataAclView(
   row: RealmPolicyRow,
   includeTaints: boolean,
   idpProvenance: IdpPolicyProvenance[] = [],
+  includeIdpProvenance = false,
 ): DataAclView {
   const raw = row.spec as unknown as DataAclSpec;
   const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -902,8 +903,8 @@ export function toDataAclView(
     status: row.status,
     spec,
     taintsRedacted: redact,
-    sourceIdpRuleId: row.sourceIdpRuleId ?? null,
-    idpProvenance,
+    sourceIdpRuleId: includeIdpProvenance ? (row.sourceIdpRuleId ?? null) : null,
+    idpProvenance: includeIdpProvenance ? idpProvenance : [],
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     reached: row.reached ?? 0,
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,

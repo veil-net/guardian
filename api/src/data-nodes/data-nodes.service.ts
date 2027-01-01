@@ -1039,6 +1039,7 @@ export class DataNodesService {
   async listAcls(
     realmId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<DataAclView[]> {
     await this.sweepExpired(realmId);
     const rows = await this.db
@@ -1052,9 +1053,16 @@ export class DataNodesService {
         ),
       )
       .orderBy(desc(realmPolicies.updatedAt));
-    const provenance = await resolveIdpProvenance(this.db, rows);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, rows)
+      : null;
     return rows.map((r) =>
-      toDataAclView(r, includeTaints, provenance.get(r.id) ?? []),
+      toDataAclView(
+        r,
+        includeTaints,
+        provenance?.get(r.id) ?? [],
+        includeIdpProvenance,
+      ),
     );
   }
 
@@ -1062,13 +1070,21 @@ export class DataNodesService {
     realmId: string,
     aclId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<DataAclView> {
     const row = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!row || row.status === 'deleted') {
       throw new NotFoundException('Data ACL not found.');
     }
-    const provenance = await resolveIdpProvenance(this.db, [row]);
-    return toDataAclView(row, includeTaints, provenance.get(row.id) ?? []);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, [row])
+      : null;
+    return toDataAclView(
+      row,
+      includeTaints,
+      provenance?.get(row.id) ?? [],
+      includeIdpProvenance,
+    );
   }
 
   async createAcl(
@@ -1076,6 +1092,7 @@ export class DataNodesService {
     dto: CreateDataAclDto,
     actor: Actor,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<DataAclView> {
     const checked = validateDataAclSpec(dto.spec);
     if (checked.error || !checked.spec) {
@@ -1170,11 +1187,14 @@ export class DataNodesService {
         },
       });
 
-      const provenance = await resolveIdpProvenance(this.db, [saved]);
+      const provenance = includeIdpProvenance
+        ? await resolveIdpProvenance(this.db, [saved])
+        : null;
       return toDataAclView(
         saved,
         includeTaints,
-        provenance.get(saved.id) ?? [],
+        provenance?.get(saved.id) ?? [],
+        includeIdpProvenance,
       );
     });
   }
@@ -1186,6 +1206,7 @@ export class DataNodesService {
     actor: Actor,
     includeTaints: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<DataAclView> {
     const loaded = await this.findPolicy(realmId, aclId, 'data-acl');
     if (!loaded || loaded.status === 'deleted') {
@@ -1327,11 +1348,14 @@ export class DataNodesService {
           },
         });
 
-        const provenance = await resolveIdpProvenance(this.db, [updated]);
+        const provenance = includeIdpProvenance
+          ? await resolveIdpProvenance(this.db, [updated])
+          : null;
         return toDataAclView(
           updated,
           includeTaints,
-          provenance.get(updated.id) ?? [],
+          provenance?.get(updated.id) ?? [],
+          includeIdpProvenance,
         );
       },
     );

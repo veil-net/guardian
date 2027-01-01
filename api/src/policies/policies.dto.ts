@@ -1328,6 +1328,7 @@ export function toPolicyView(
   row: RealmPolicyRow,
   includeTaints: boolean,
   idpProvenance: IdpPolicyProvenance[] = [],
+  includeIdpProvenance = false,
 ): PolicyView {
   const taintsRedacted =
     !includeTaints && collectPolicySpecTaints(row.kind, row.spec).length > 0;
@@ -1340,8 +1341,8 @@ export function toPolicyView(
     targetNodeId: row.targetNodeId,
     spec: includeTaints ? row.spec : redactPolicySpecTaints(row.kind, row.spec),
     taintsRedacted,
-    sourceIdpRuleId: row.sourceIdpRuleId ?? null,
-    idpProvenance,
+    sourceIdpRuleId: includeIdpProvenance ? (row.sourceIdpRuleId ?? null) : null,
+    idpProvenance: includeIdpProvenance ? idpProvenance : [],
     status: row.status,
     notAfter: row.notAfter ? row.notAfter.toISOString() : null,
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,

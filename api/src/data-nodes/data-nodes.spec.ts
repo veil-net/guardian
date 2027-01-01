@@ -1686,20 +1686,18 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     await allCtrl.cluster(auditor);
     expect(clusterHealth).toHaveBeenLastCalledWith(null, new Set());
 
+    // Manager and data-nodes:write-only SA lack node-control:write -> redacted compartments.
     await allCtrl.cluster(scopedManager);
     expect(clusterHealth).toHaveBeenLastCalledWith(
       [REALM_ID, REALM_B],
-      new Set([REALM_ID]),
+      new Set(),
     );
 
     await allCtrl.cluster(scopedManagerAuditor);
-    expect(clusterHealth).toHaveBeenLastCalledWith(null, new Set([REALM_ID]));
+    expect(clusterHealth).toHaveBeenLastCalledWith(null, new Set());
 
     await allCtrl.cluster(scopedSa);
-    expect(clusterHealth).toHaveBeenLastCalledWith(
-      [REALM_ID],
-      new Set([REALM_ID]),
-    );
+    expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
 
     const realmCtrl = new DataNodesController(dataNodes, realmAccess);
     await realmCtrl.cluster(REALM_ID, admin);
@@ -1709,6 +1707,12 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     );
 
     await realmCtrl.cluster(REALM_ID, auditor);
+    expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
+
+    await realmCtrl.cluster(REALM_ID, scopedManager);
+    expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
+
+    await realmCtrl.cluster(REALM_ID, scopedSa);
     expect(clusterHealth).toHaveBeenLastCalledWith([REALM_ID], new Set());
 
     await realmCtrl.cluster(REALM_B, scopedManager);
@@ -1857,8 +1861,8 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       )
       .mockResolvedValue(0);
 
-    // listAcls batches provenance in ONE query and keeps taintsRedacted intact when includeTaints=false.
-    const listed = await svc.listAcls(REALM_ID, false);
+    // listAcls batches provenance in ONE query and keeps taintsRedacted intact when includeTaints=false and includeIdpProvenance=true.
+    const listed = await svc.listAcls(REALM_ID, false, true);
     expect(provenanceQueries).toBe(1);
     expect(listed[0]).toMatchObject({
       id: manualAcl.id,
@@ -1879,13 +1883,184 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       (listed[1].spec.rules[0] as unknown as Record<string, unknown>).taint,
     ).toBeUndefined();
 
+    // Default service calls (includeIdpProvenance omitted/false) fail closed with 0 DB queries.
+    provenanceQueries = 0;
+    const listedDefault = await svc.listAcls(REALM_ID, false);
+    expect(provenanceQueries).toBe(0);
+    expect(listedDefault[1]).toMatchObject({
+      id: mergedAcl.id,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
+      taintsRedacted: true,
+    });
+
     // getAcl on plain manual ACL performs 0 provenance queries.
     provenanceQueries = 0;
     aclRows = [manualAcl];
-    const gotManual = await svc.getAcl(REALM_ID, manualAcl.id, true);
+    const gotManual = await svc.getAcl(REALM_ID, manualAcl.id, true, true);
     expect(provenanceQueries).toBe(0);
     expect(gotManual.sourceIdpRuleId).toBeNull();
     expect(gotManual.idpProvenance).toEqual([]);
     expect(gotManual.taintsRedacted).toBe(false);
+  });
+
+  it('gates IdP provenance on idp-integrations:read in DataNodesController (admin & auditor see it; manager & SA do not)', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const exactAcl: RealmPolicyRow = {
+      id: '33333333-3333-4333-8333-333333333501',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      name: 'IdP ACL',
+      targetKey: 'backups',
+      targetSecondary: '',
+      targetNodeId: null,
+      spec: {
+        id: 'idp-aaaaaaaa',
+        bucket: 'backups',
+        defaultDeny: true,
+        rules: [
+          {
+            id: 'idp-aaaaaaaa-1',
+            action: 'allow',
+            peerKind: 'id',
+            peerId: PEER,
+            ops: ['get'],
+            priority: 10,
+          },
+        ],
+        residencyTaints: [],
+        residencyRealms: [],
+        canaryBucket: false,
+        canaryPrefixes: [],
+        requireJitDekWrap: false,
+        opsPerSec: 0,
+        maxConcurrentStreams: 0,
+      },
+      status: 'active',
+      notAfter: null,
+      publishedAt: now,
+      reached: 1,
+      sourceIdpRuleId: MAP_A,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: now,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: now,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+
+    const admin: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'admin-1',
+      username: 'admin',
+      roles: [GuardianRole.Admin],
+    };
+    const auditor: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'aud-1',
+      username: 'auditor',
+      roles: [GuardianRole.Auditor],
+    };
+    const manager: GuardianPrincipal = {
+      kind: 'human',
+      subject: 'mgr-1',
+      username: 'manager',
+      roles: [GuardianRole.Manager],
+    };
+    const dataSa: GuardianPrincipal = {
+      kind: 'service',
+      subject: 'sa-1',
+      username: 'sa',
+      roles: [],
+      serviceAccountId: 'sa-uuid',
+      clientId: 'sa-client',
+      realmScope: 'specific',
+      scopes: ['data-nodes:read', 'data-nodes:write'],
+    };
+
+    let provenanceQueries = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () => {
+                  provenanceQueries++;
+                  return Promise.resolve([
+                    {
+                      id: MAP_A,
+                      realmId: REALM_ID,
+                      targetKind: 'data-acl',
+                      targetKey: 'backups',
+                      groupName: 'secops',
+                      connectorName: 'Okta',
+                    },
+                  ]);
+                },
+              }),
+            };
+          }
+          expect(table).toBe(realmPolicies);
+          return {
+            where: () => ({
+              orderBy: () => Promise.resolve([exactAcl]),
+              limit: () => Promise.resolve([exactAcl]),
+            }),
+          };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { sweepExpired: () => Promise<number> },
+        'sweepExpired',
+      )
+      .mockResolvedValue(0);
+
+    const realmAccess = {
+      assertRealmAccess: jest.fn(() => Promise.resolve()),
+    } as unknown as RealmAccessService;
+    const ctrl = new DataNodesController(svc, realmAccess);
+
+    // Manager and service account: 0 DB queries, sourceIdpRuleId null, idpProvenance []
+    provenanceQueries = 0;
+    const mgrList = await ctrl.listAcls(REALM_ID, manager);
+    const mgrGet = await ctrl.getAcl(REALM_ID, exactAcl.id, manager);
+    const saList = await ctrl.listAcls(REALM_ID, dataSa);
+    const saGet = await ctrl.getAcl(REALM_ID, exactAcl.id, dataSa);
+    expect(provenanceQueries).toBe(0);
+    for (const view of [...mgrList, mgrGet, ...saList, saGet]) {
+      expect(view.sourceIdpRuleId).toBeNull();
+      expect(view.idpProvenance).toEqual([]);
+    }
+
+    // Admin and auditor: receive provenance
+    const adminList = await ctrl.listAcls(REALM_ID, admin);
+    const audGet = await ctrl.getAcl(REALM_ID, exactAcl.id, auditor);
+    expect(provenanceQueries).toBe(2);
+    expect(adminList[0].sourceIdpRuleId).toBe(MAP_A);
+    expect(adminList[0].idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
+    ]);
+    expect(audGet.sourceIdpRuleId).toBe(MAP_A);
+    expect(audGet.idpProvenance).toEqual([
+      { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
+    ]);
   });
 });

@@ -336,12 +336,20 @@ export class PoliciesService
     realmId: string,
     query: ListPoliciesQueryDto,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView[]> {
     await this.sweepExpiredInDb(new Date(), realmId);
     const rows = await this.listRows(realmId, query);
-    const provenance = await resolveIdpProvenance(this.db, rows);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, rows)
+      : null;
     return rows.map((r) =>
-      toPolicyView(r, includeTaints, provenance.get(r.id) ?? []),
+      toPolicyView(
+        r,
+        includeTaints,
+        provenance?.get(r.id) ?? [],
+        includeIdpProvenance,
+      ),
     );
   }
 
@@ -349,12 +357,20 @@ export class PoliciesService
     realmId: string,
     policyId: string,
     includeTaints: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     await this.sweepExpiredInDb(new Date(), realmId);
     const row = await this.findRow(realmId, policyId);
     if (!row) throw new NotFoundException('Policy not found.');
-    const provenance = await resolveIdpProvenance(this.db, [row]);
-    return toPolicyView(row, includeTaints, provenance.get(row.id) ?? []);
+    const provenance = includeIdpProvenance
+      ? await resolveIdpProvenance(this.db, [row])
+      : null;
+    return toPolicyView(
+      row,
+      includeTaints,
+      provenance?.get(row.id) ?? [],
+      includeIdpProvenance,
+    );
   }
 
   async create(
@@ -364,6 +380,7 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     createOnly = false,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     if (dto.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -481,8 +498,15 @@ export class PoliciesService
         },
       });
 
-      const provenance = await resolveIdpProvenance(this.db, [saved]);
-      return toPolicyView(saved, includeTaints, provenance.get(saved.id) ?? []);
+      const provenance = includeIdpProvenance
+        ? await resolveIdpProvenance(this.db, [saved])
+        : null;
+      return toPolicyView(
+        saved,
+        includeTaints,
+        provenance?.get(saved.id) ?? [],
+        includeIdpProvenance,
+      );
     });
   }
 
@@ -494,6 +518,7 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -507,6 +532,7 @@ export class PoliciesService
       includeTaints,
       canRedirect,
       expectedUpdatedAt,
+      includeIdpProvenance,
     );
   }
 
@@ -518,6 +544,7 @@ export class PoliciesService
     includeTaints: boolean,
     canRedirect: boolean,
     expectedUpdatedAt?: Date,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     if (loaded.kind === 'redirect' && !canRedirect) {
       throw new ForbiddenException(
@@ -716,11 +743,14 @@ export class PoliciesService
           },
         });
 
-        const provenance = await resolveIdpProvenance(this.db, [updated]);
+        const provenance = includeIdpProvenance
+          ? await resolveIdpProvenance(this.db, [updated])
+          : null;
         return toPolicyView(
           updated,
           includeTaints,
-          provenance.get(updated.id) ?? [],
+          provenance?.get(updated.id) ?? [],
+          includeIdpProvenance,
         );
       },
     );
@@ -903,6 +933,7 @@ export class PoliciesService
     actor: Actor,
     includeTaints: boolean,
     canRedirect: boolean,
+    includeIdpProvenance = false,
   ): Promise<PolicyView> {
     const existing = await this.findRow(realmId, policyId);
     if (!existing || existing.status === 'deleted') {
@@ -915,6 +946,8 @@ export class PoliciesService
       actor,
       includeTaints,
       canRedirect,
+      undefined,
+      includeIdpProvenance,
     );
   }
 
@@ -959,14 +992,9 @@ export class PoliciesService
         );
 
         const { row } = await this.removeUnlocked(realmId, existing, actor);
-        const provenance = await resolveIdpProvenance(this.db, [row]);
         return {
           blocked,
-          policy: toPolicyView(
-            row,
-            includeTaints,
-            provenance.get(row.id) ?? [],
-          ),
+          policy: toPolicyView(row, includeTaints),
         };
       },
     );

@@ -180,20 +180,35 @@ describe('data-nodes DTO validation', () => {
       updatedAt: now,
     } as unknown as RealmPolicyRow;
 
-    const redacted = toDataAclView(row, false);
+    const redacted = toDataAclView(
+      { ...row, sourceIdpRuleId: 'aaaaaaaa-1111-4111-8111-111111111111' },
+      false,
+      [
+        {
+          mappingId: 'aaaaaaaa-1111-4111-8111-111111111111',
+          groupName: 'secops',
+          connectorName: 'Entra',
+        },
+      ],
+    );
     expect(redacted.taintsRedacted).toBe(true);
     expect(redacted.sourceIdpRuleId).toBeNull();
     expect(redacted.idpProvenance).toEqual([]);
     expect(redacted.spec.residencyTaints).toEqual([]);
     expect(redacted.spec.rules[0].taint).toBeUndefined();
 
-    const full = toDataAclView(row, true, [
-      {
-        mappingId: 'aaaaaaaa-1111-4111-8111-111111111111',
-        groupName: 'secops',
-        connectorName: 'Entra',
-      },
-    ]);
+    const full = toDataAclView(
+      row,
+      true,
+      [
+        {
+          mappingId: 'aaaaaaaa-1111-4111-8111-111111111111',
+          groupName: 'secops',
+          connectorName: 'Entra',
+        },
+      ],
+      true,
+    );
     expect(full.taintsRedacted).toBe(false);
     expect(full.sourceIdpRuleId).toBeNull();
     expect(full.idpProvenance).toEqual([
