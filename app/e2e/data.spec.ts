@@ -4168,7 +4168,6 @@ test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, a
     const res = await route.fetch()
     const body = (await res.json()) as {
       nodes: Array<Record<string, unknown>>
-      clusters?: Array<Record<string, unknown>>
       metrics: Record<string, unknown>
       [k: string]: unknown
     }
@@ -4188,16 +4187,11 @@ test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, a
       return {
         ...n,
         maxBytes: 536_870_912_000,
-        dataMaxSize: null,
+        dataMaxSize: "1 TB",
         availableBytes: 268_435_456_000,
         storedBytes: 2048,
       }
     })
-    if (Array.isArray(body.clusters)) {
-      body.clusters = body.clusters.map((c) =>
-        c.realmId === "office" ? { ...c, hasUnlimitedQuota: true, maxBytes: 0 } : c,
-      )
-    }
     await route.fulfill({ status: 200, json: body })
   })
 
@@ -4216,8 +4210,22 @@ test("DataOverview handles mixed-quota cluster tile, mobile maxBytes fallback, a
     const nodeList = page.getByRole("list", { name: "Storage nodes" })
     const secondRow = nodeList.getByRole("listitem").filter({ hasNotText: "Unlimited" }).first()
     await expect(secondRow).toContainText("500 GB")
+    await expect(secondRow).toContainText("1 TB")
     const rowBtn = secondRow.getByRole("button")
+    await page.keyboard.press("Tab")
     await rowBtn.focus()
+    await expect.poll(() => rowBtn.evaluate((el) => el.matches(":focus-visible"))).toBe(true)
+    const { rowBg, cardBg } = await rowBtn.evaluate((el) => {
+      let card: Element | null = el.closest('[data-slot="card"]') ?? el.parentElement
+      let bg = card ? getComputedStyle(card).backgroundColor : "rgba(0, 0, 0, 0)"
+      while (card && (bg === "rgba(0, 0, 0, 0)" || bg === "transparent")) {
+        card = card.parentElement
+        bg = card ? getComputedStyle(card).backgroundColor : "rgba(0, 0, 0, 0)"
+      }
+      return { rowBg: getComputedStyle(el).backgroundColor, cardBg: bg }
+    })
+    expect(rowBg).not.toBe("rgba(0, 0, 0, 0)")
+    expect(rowBg).not.toBe(cardBg)
     await expectAccessible('[aria-label="Storage nodes"]')
   }
 })

@@ -1251,4 +1251,210 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(page.getByText("No active realms")).toBeVisible()
     await expect(page.getByRole("status").filter({ hasText: "Loading realm settings" })).toHaveCount(0)
   })
+
+  test("Round 5: scoped realmError across dropped realm, realm inputs disabled while saving, connector Escape guard, mapping pending labels, and Blocked tooltips", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    expectRefusal(page, 500)
+
+    // 1. realmFormWritable disables lifetimeInput while saving and re-enables after release.
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    const lifetimeInput = page.getByLabel("Credential lifetime cap (hours)")
+    await expect(lifetimeInput).toBeVisible()
+    await lifetimeInput.fill("36")
+    let releaseSave: (() => void) | null = null
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        await saveGate
+      }
+      await route.continue()
+    })
+    await page.getByRole("button", { name: "Save realm settings" }).click()
+    await expect(page.getByRole("button", { name: "Saving…" })).toBeDisabled()
+    await expect(lifetimeInput).toBeDisabled()
+    releaseSave!()
+    await expect(page.getByRole("button", { name: "Save realm settings" })).toBeVisible()
+    await expect(lifetimeInput).toBeEnabled()
+    await page.unroute(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/)
+
+    // 2. Connector dialog submit + synchronous Escape in same tick stays open until settled.
+    await page.getByRole("tab", { name: "Connectors" }).click()
+    await page.getByRole("button", { name: "Add connector" }).click()
+    const connDlg = dialog(page, "Add IdP connector")
+    await connDlg.getByLabel("Name").fill("r5-conn-esc")
+    let releaseConnEsc: (() => void) | null = null
+    const connEscGate = new Promise<void>((resolve) => {
+      releaseConnEsc = resolve
+    })
+    let connEscHits = 0
+    await page.route(/\/api\/guardian\/idp\/connectors$/, async (route) => {
+      if (route.request().method() === "POST") {
+        connEscHits += 1
+        await connEscGate
+      }
+      await route.continue()
+    })
+    await connDlg.evaluate((el) => {
+      const form = el.querySelector("form")
+      if (!form) throw new Error("Missing connector form")
+      form.requestSubmit()
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    })
+    await expect.poll(() => connEscHits).toBe(1)
+    await expect(connDlg).toBeVisible()
+    releaseConnEsc!()
+    await expect(connDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/connectors$/)
+
+    // 3. IdpMappingDialog pending submit shows "Creating…" and "Saving…" with spinner and disabled.
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    await page.getByRole("button", { name: "New mapping" }).click()
+    const mapCreateDlg = dialog(page, "New policy mapping")
+    await mapCreateDlg.getByLabel("IdP group name").fill("r5-pending-group")
+    let releaseMapCreate: (() => void) | null = null
+    const mapCreateGate = new Promise<void>((resolve) => {
+      releaseMapCreate = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings$/, async (route) => {
+      if (route.request().method() === "POST") {
+        await mapCreateGate
+      }
+      await route.continue()
+    })
+    await mapCreateDlg.getByRole("button", { name: "Create mapping" }).click()
+    const creatingMapBtn = mapCreateDlg.getByRole("button", { name: "Creating…" })
+    await expect(creatingMapBtn).toBeDisabled()
+    await expect(creatingMapBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    releaseMapCreate!()
+    await expect(mapCreateDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/mappings$/)
+
+    await page.getByRole("button", { name: /Edit mapping r5-pending-group/i }).click()
+    const mapEditDlg = dialog(page, "Edit policy mapping")
+    let releaseMapEdit: (() => void) | null = null
+    const mapEditGate = new Promise<void>((resolve) => {
+      releaseMapEdit = resolve
+    })
+    await page.route(/\/api\/guardian\/idp\/mappings\/[^/]+$/, async (route) => {
+      if (route.request().method() === "PUT") {
+        await mapEditGate
+      }
+      await route.continue()
+    })
+    await mapEditDlg.getByRole("button", { name: "Save changes" }).click()
+    const savingMapBtn = mapEditDlg.getByRole("button", { name: "Saving…" })
+    await expect(savingMapBtn).toBeDisabled()
+    await expect(savingMapBtn.locator('[data-slot="spinner"], svg.animate-spin').first()).toBeVisible()
+    releaseMapEdit!()
+    await expect(mapEditDlg).toHaveCount(0)
+    await page.unroute(/\/api\/guardian\/idp\/mappings\/[^/]+$/)
+
+    // 4. Disabled Compile button is wrapped in a Blocked tooltip explaining why it is disabled.
+    await page.route(/\/api\/guardian\/idp\/mappings(?:\?|$)/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      const res = await route.fetch()
+      const list = (await res.json()) as Array<Record<string, unknown>>
+      await route.fulfill({
+        status: 200,
+        json: list.map((m, i) => (i === 0 ? { ...m, enabled: false } : m)),
+      })
+    })
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: "Policy mappings" }).click()
+    const disabledCompile = page.getByRole("button", { name: "Compile", exact: true }).first()
+    await expect(disabledCompile).toBeDisabled()
+    const compileWrapper = disabledCompile.locator("xpath=ancestor::span[@tabindex='0'][1]")
+    await expect(compileWrapper).toHaveCount(1)
+    await compileWrapper.hover()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("Mapping is disabled")
+    await page.unroute(/\/api\/guardian\/idp\/mappings(?:\?|$)/)
+
+    // 5. Zero active realms hides Select realm alongside "No active realms".
+    await page.route("**/api/guardian/realms", (route) =>
+      route.fulfill({ status: 200, json: [] }),
+    )
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    await expect(page.getByText("No active realms")).toBeVisible()
+    await expect(page.getByLabel("Select realm")).toHaveCount(0)
+  })
+
+  test("Round 5: realmError scoped to realmId does not leak when realm A is dropped", async ({
+    page,
+  }) => {
+    await asRole(page, "admin")
+    expectRefusal(page, 500)
+    await page.clock.install()
+
+    let realmMode: "all" | "dropA" | "empty" = "all"
+    let firstRealmId = ""
+    await page.route(/\/api\/guardian\/realms$/, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue()
+        return
+      }
+      if (realmMode === "empty") {
+        await route.fulfill({ status: 200, json: [] })
+        return
+      }
+      const res = await route.fetch()
+      const list = (await res.json()) as Array<{ id: string; status: string }>
+      if (realmMode === "dropA") {
+        await route.fulfill({
+          status: 200,
+          json: list.filter((r) => r.id !== firstRealmId),
+        })
+        return
+      }
+      await route.fulfill({ status: 200, json: list })
+    })
+    await page.route(/\/api\/guardian\/idp\/realms\/[^/]+\/settings$/, (route) =>
+      route.request().method() === "PUT"
+        ? route.fulfill({ status: 500, json: { message: "Realm A save exploded" } })
+        : route.continue(),
+    )
+
+    await page.goto("/manage/integrations")
+    await page.getByRole("tab", { name: /Realm/i }).click()
+    const sel = page.getByLabel("Select realm")
+    await expect(sel).toBeVisible()
+    firstRealmId = await sel.inputValue()
+    expect(firstRealmId).toBeTruthy()
+    await expect(page.getByLabel("Credential lifetime cap (hours)")).toBeVisible()
+    await page.getByRole("button", { name: "Save realm settings" }).click()
+    await expect(page.getByText("Realm A save exploded")).toBeVisible()
+
+    // Drop realm A (keeping realm B) and trigger refetch in place.
+    realmMode = "dropA"
+    await page.clock.fastForward("02:00")
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === "GET" && /\/api\/guardian\/realms$/.test(r.url()),
+      ),
+      page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+    ])
+    await expect.poll(() => sel.inputValue()).not.toBe(firstRealmId)
+    await expect(page.getByText("Realm A save exploded")).toHaveCount(0)
+
+    // Drop all realms -> "No active realms", Select realm hidden, error still absent.
+    realmMode = "empty"
+    await page.clock.fastForward("02:00")
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === "GET" && /\/api\/guardian\/realms$/.test(r.url()),
+      ),
+      page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+    ])
+    await expect(page.getByText("No active realms")).toBeVisible()
+    await expect(page.getByLabel("Select realm")).toHaveCount(0)
+    await expect(page.getByText("Realm A save exploded")).toHaveCount(0)
+  })
 })

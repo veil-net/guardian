@@ -1011,12 +1011,12 @@ function DataOverview() {
                         </span>
                         <span className="truncate font-mono text-xs text-foreground/60">
                           {realmLabel(n.realmId)} · {n.dataZone ?? "Unassigned"}
-                          {n.dataMaxSize
-                            ? ` · ${n.dataMaxSize}`
-                            : n.maxBytes === 0
-                              ? " · Unlimited"
-                              : n.maxBytes != null && n.maxBytes > 0
-                                ? ` · ${formatBytes(n.maxBytes)}`
+                          {n.maxBytes != null && n.maxBytes > 0
+                            ? ` · ${formatBytes(n.maxBytes)}${n.dataMaxSize ? ` (${n.dataMaxSize})` : ""}`
+                            : n.dataMaxSize
+                              ? ` · ${n.dataMaxSize}`
+                              : n.maxBytes === 0
+                                ? " · Unlimited"
                                 : ""}
                           {n.storedBytes != null ? ` · ${formatBytes(n.storedBytes)}` : ""}
                           {n.compartmentsRedacted

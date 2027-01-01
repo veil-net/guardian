@@ -38,7 +38,9 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { ProblemText } from "@/components/console/form-field"
+import { PendingButton } from "@/components/console/pending-button"
 import {
+  Blocked,
   Callout,
   linkText,
   Loading,
@@ -741,10 +743,13 @@ function IdpMappingDialogForm({
           <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
             Cancel
           </Button>
-          <Button type="submit" disabled={pending}>
-            {pending && <Spinner data-icon="inline-start" aria-hidden />}
+          <PendingButton
+            type="submit"
+            pending={pending}
+            pendingLabel={isEditing ? "Saving…" : "Creating…"}
+          >
             {isEditing ? "Save changes" : "Create mapping"}
-          </Button>
+          </PendingButton>
         </DialogFooter>
       </form>
     </>
@@ -1053,14 +1058,15 @@ function IdpCompilePreviewBody({
           </Link>
         )}
         {canWrite && (
-          <Button
+          <PendingButton
             type="button"
-            disabled={!mapping.enabled || loadingPreview || compiling}
+            pending={compiling}
+            pendingLabel="Compiling…"
+            disabled={!mapping.enabled || loadingPreview}
             onClick={handleCompileNow}
           >
-            {compiling && <Spinner data-icon="inline-start" aria-hidden />}
-            {compiling ? "Compiling…" : "Compile now"}
-          </Button>
+            Compile now
+          </PendingButton>
         )}
       </DialogFooter>
     </>
@@ -1266,20 +1272,30 @@ export function IdpPolicyMappingsPanel({
                         <PencilIcon data-icon="inline-start" aria-hidden />
                         Edit
                       </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-11"
-                        disabled={!m.enabled || mut.compileMapping.isPending}
-                        onClick={() => handleCompile(m)}
+                      <Blocked
+                        reason={
+                          !m.enabled
+                            ? "Mapping is disabled"
+                            : mut.compileMapping.isPending
+                              ? "Compile already in progress"
+                              : null
+                        }
                       >
-                        {isCompilingThis ? (
-                          <Spinner data-icon="inline-start" aria-hidden />
-                        ) : (
-                          <PlayIcon data-icon="inline-start" aria-hidden />
-                        )}
-                        {isCompilingThis ? "Compiling…" : "Compile"}
-                      </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-11"
+                          disabled={!m.enabled || mut.compileMapping.isPending}
+                          onClick={() => handleCompile(m)}
+                        >
+                          {isCompilingThis ? (
+                            <Spinner data-icon="inline-start" aria-hidden />
+                          ) : (
+                            <PlayIcon data-icon="inline-start" aria-hidden />
+                          )}
+                          {isCompilingThis ? "Compiling…" : "Compile"}
+                        </Button>
+                      </Blocked>
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -1363,15 +1379,25 @@ export function IdpPolicyMappingsPanel({
                             >
                               Edit
                             </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!m.enabled || mut.compileMapping.isPending}
-                              onClick={() => handleCompile(m)}
+                            <Blocked
+                              reason={
+                                !m.enabled
+                                  ? "Mapping is disabled"
+                                  : mut.compileMapping.isPending
+                                    ? "Compile already in progress"
+                                    : null
+                              }
                             >
-                              {isCompilingThis && <Spinner data-icon="inline-start" aria-hidden />}
-                              {isCompilingThis ? "Compiling…" : "Compile"}
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={!m.enabled || mut.compileMapping.isPending}
+                                onClick={() => handleCompile(m)}
+                              >
+                                {isCompilingThis && <Spinner data-icon="inline-start" aria-hidden />}
+                                {isCompilingThis ? "Compiling…" : "Compile"}
+                              </Button>
+                            </Blocked>
                             <Button
                               variant="ghost"
                               size="icon-xs"
@@ -1469,16 +1495,16 @@ export function IdpPolicyMappingsPanel({
             >
               Cancel
             </Button>
-            <Button
+            <PendingButton
               variant="destructive"
-              disabled={mut.deleteMapping.isPending}
+              pending={mut.deleteMapping.isPending}
+              pendingLabel="Deleting…"
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => void handleConfirmDelete()}
             >
-              {mut.deleteMapping.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-              {mut.deleteMapping.isPending ? "Deleting…" : "Delete"}
-            </Button>
+              Delete
+            </PendingButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>

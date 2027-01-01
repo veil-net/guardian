@@ -45,6 +45,7 @@ import { ConsequenceList } from "@/components/console/consequence-list"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataPanel, NoMatch, SearchRefreshToolbar } from "@/components/console/data-toolbar"
 import { ProblemText } from "@/components/console/form-field"
+import { PendingButton } from "@/components/console/pending-button"
 import {
   IdpCompilePreviewDialog,
   IdpMappingDialog,
@@ -144,10 +145,6 @@ export function ManageIntegrationsView() {
   const effectiveRealmId = activeRealms.some((r) => r.id === selectedRealmId)
     ? selectedRealmId
     : (activeRealms[0]?.id ?? "")
-  const effectiveRealmIdRef = React.useRef(effectiveRealmId)
-  React.useEffect(() => {
-    effectiveRealmIdRef.current = effectiveRealmId
-  }, [effectiveRealmId])
   const realmSettings = useIdpRealmSettings(
     effectiveRealmId || null,
     canReadEnabled && activeTab === "realm",
@@ -172,8 +169,10 @@ export function ManageIntegrationsView() {
       : undefined,
   )
   const editingConnectorIdRef = React.useRef<string | null>(null)
+  const connectorOpenSeqRef = React.useRef(0)
   const editingLinkIdRef = React.useRef<string | null>(null)
   const editingForwarderIdRef = React.useRef<string | null>(null)
+  const forwarderOpenSeqRef = React.useRef(0)
   React.useEffect(() => {
     editingConnectorIdRef.current = editingConnector?.id ?? null
   }, [editingConnector])
@@ -206,7 +205,7 @@ export function ManageIntegrationsView() {
     message: string
   } | null>(null)
   const [formError, setFormError] = React.useState<string | null>(null)
-  const [realmError, setRealmError] = React.useState<string | null>(null)
+  const [realmError, setRealmError] = React.useState<{ realmId: string; message: string } | null>(null)
 
   const errMsg = (err: unknown, fallback: string) =>
     err instanceof Error && err.message ? err.message : fallback
@@ -359,6 +358,8 @@ export function ManageIntegrationsView() {
   }
 
   function closeConnectorDialog() {
+    connectorOpenSeqRef.current += 1
+    editingConnectorIdRef.current = null
     setConnectorOpen(false)
     setEditingConnector(null)
     setFormError(null)
@@ -366,6 +367,8 @@ export function ManageIntegrationsView() {
   }
 
   function openCreateConnector() {
+    connectorOpenSeqRef.current += 1
+    editingConnectorIdRef.current = null
     setEditingConnector(null)
     setConnName("")
     setConnKind("entra")
@@ -386,6 +389,8 @@ export function ManageIntegrationsView() {
   }
 
   function openEditConnector(c: IdpConnectorView) {
+    connectorOpenSeqRef.current += 1
+    editingConnectorIdRef.current = c.id
     setEditingConnector(c)
     setConnName(c.name)
     setConnKind(c.kind)
@@ -440,6 +445,8 @@ export function ManageIntegrationsView() {
   }
 
   function closeForwarderDialog() {
+    forwarderOpenSeqRef.current += 1
+    editingForwarderIdRef.current = null
     setForwarderOpen(false)
     setEditingForwarder(null)
     setFormError(null)
@@ -447,6 +454,8 @@ export function ManageIntegrationsView() {
   }
 
   function openCreateForwarder() {
+    forwarderOpenSeqRef.current += 1
+    editingForwarderIdRef.current = null
     setEditingForwarder(null)
     setSiemName("")
     setSiemKind("sentinel")
@@ -460,6 +469,8 @@ export function ManageIntegrationsView() {
   }
 
   function openEditForwarder(f: SiemForwarderView) {
+    forwarderOpenSeqRef.current += 1
+    editingForwarderIdRef.current = f.id
     setEditingForwarder(f)
     setSiemName(f.name)
     setSiemKind(f.kind)
@@ -504,10 +515,11 @@ export function ManageIntegrationsView() {
     if (!Number.isInteger(interval) || interval < 5 || interval > 1440) {
       return setFormError("Sync interval must be an integer between 5 and 1440 minutes.")
     }
+    const submitSeq = connectorOpenSeqRef.current
+    const targetId = editingConnector?.id ?? null
     saveConnectorInFlightRef.current = true
     try {
-      if (editingConnector) {
-        const targetId = editingConnector.id
+      if (targetId !== null) {
         await mut.updateConnector.mutateAsync({
           id: targetId,
           body: {
@@ -528,7 +540,9 @@ export function ManageIntegrationsView() {
             syncIntervalMinutes: interval,
           },
         })
-        if (editingConnectorIdRef.current === targetId) closeConnectorDialog()
+        if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === targetId) {
+          closeConnectorDialog()
+        }
         g.flash("IdP connector updated.")
       } else {
         await mut.createConnector.mutateAsync({
@@ -549,16 +563,20 @@ export function ManageIntegrationsView() {
           autoRotateKeysOnRevoke: connAutoRotate,
           syncIntervalMinutes: interval,
         })
-        if (editingConnectorIdRef.current === null) closeConnectorDialog()
+        if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === null) {
+          closeConnectorDialog()
+        }
         g.flash("IdP connector added.")
       }
     } catch (err) {
-      setFormError(
-        errMsg(
-          err,
-          editingConnector ? "Failed to update connector." : "Failed to create connector.",
-        ),
-      )
+      if (connectorOpenSeqRef.current === submitSeq && editingConnectorIdRef.current === targetId) {
+        setFormError(
+          errMsg(
+            err,
+            targetId !== null ? "Failed to update connector." : "Failed to create connector.",
+          ),
+        )
+      }
     } finally {
       saveConnectorInFlightRef.current = false
       mut.createConnector.reset()
@@ -622,10 +640,16 @@ export function ManageIntegrationsView() {
     setRealmError(null)
     if (!effectiveRealmId) return
     if (rsIssuer.trim() && !isValidHttpsUrlClient(rsIssuer)) {
-      return setRealmError("Workload issuer URL must be a valid HTTPS URL.")
+      return setRealmError({
+        realmId: effectiveRealmId,
+        message: "Workload issuer URL must be a valid HTTPS URL.",
+      })
     }
     if (rsJwks.trim() && !isValidHttpsUrlClient(rsJwks)) {
-      return setRealmError("Workload JWKS URL must be a valid HTTPS URL.")
+      return setRealmError({
+        realmId: effectiveRealmId,
+        message: "Workload JWKS URL must be a valid HTTPS URL.",
+      })
     }
     const targetRealmId = effectiveRealmId
     saveRealmSettingsInFlightRef.current = true
@@ -646,14 +670,13 @@ export function ManageIntegrationsView() {
           workloadDefaultRole: rsRole,
         },
       })
-      if (effectiveRealmIdRef.current === targetRealmId) {
-        setRsDraftState(null)
-      }
+      setRsDraftState((cur) => (cur?.realmId === targetRealmId ? null : cur))
       g.flash("Realm integration settings updated.")
     } catch (err) {
-      if (effectiveRealmIdRef.current === targetRealmId) {
-        setRealmError(errMsg(err, "Failed to save realm settings."))
-      }
+      setRealmError({
+        realmId: targetRealmId,
+        message: errMsg(err, "Failed to save realm settings."),
+      })
     } finally {
       saveRealmSettingsInFlightRef.current = false
     }
@@ -675,10 +698,11 @@ export function ManageIntegrationsView() {
     if (siemEventTypes.length === 0) {
       return setFormError("Select at least one event type to export.")
     }
+    const submitSeq = forwarderOpenSeqRef.current
+    const targetId = editingForwarder?.id ?? null
     saveForwarderInFlightRef.current = true
     try {
-      if (editingForwarder) {
-        const targetId = editingForwarder.id
+      if (targetId !== null) {
         await mut.updateForwarder.mutateAsync({
           id: targetId,
           body: {
@@ -690,7 +714,9 @@ export function ManageIntegrationsView() {
             eventTypes: [...siemEventTypes],
           },
         })
-        if (editingForwarderIdRef.current === targetId) closeForwarderDialog()
+        if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === targetId) {
+          closeForwarderDialog()
+        }
         g.flash("SIEM forwarder updated.")
       } else {
         await mut.createForwarder.mutateAsync({
@@ -702,16 +728,20 @@ export function ManageIntegrationsView() {
           enrichIdentity: siemEnrich,
           eventTypes: [...siemEventTypes],
         })
-        if (editingForwarderIdRef.current === null) closeForwarderDialog()
+        if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === null) {
+          closeForwarderDialog()
+        }
         g.flash("SIEM forwarder added.")
       }
     } catch (err) {
-      setFormError(
-        errMsg(
-          err,
-          editingForwarder ? "Failed to update SIEM forwarder." : "Failed to create SIEM forwarder.",
-        ),
-      )
+      if (forwarderOpenSeqRef.current === submitSeq && editingForwarderIdRef.current === targetId) {
+        setFormError(
+          errMsg(
+            err,
+            targetId !== null ? "Failed to update SIEM forwarder." : "Failed to create SIEM forwarder.",
+          ),
+        )
+      }
     } finally {
       saveForwarderInFlightRef.current = false
       mut.createForwarder.reset()
@@ -737,7 +767,11 @@ export function ManageIntegrationsView() {
         ? { error: connectors.error, retry: connectors }
         : null
   const realmFormWritable =
-    writable && Boolean(effectiveRealmId) && !realmSettings.isLoading && !realmSettings.error
+    writable &&
+    Boolean(effectiveRealmId) &&
+    !realmSettings.isLoading &&
+    !realmSettings.error &&
+    !mut.updateRealmSettings.isPending
 
   const savingConnector = mut.createConnector.isPending || mut.updateConnector.isPending
   const savingForwarder = mut.createForwarder.isPending || mut.updateForwarder.isPending
@@ -898,6 +932,11 @@ export function ManageIntegrationsView() {
       mut.compileMapping.isPending &&
       mut.compileMapping.variables?.dryRun === false &&
       mut.compileMapping.variables?.id === m.id
+    const compileDisabledReason = !m.enabled
+      ? "Mapping is disabled"
+      : mut.compileMapping.isPending
+        ? "Compile already in progress"
+        : null
     return (
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:justify-end md:gap-1">
         <Button
@@ -920,29 +959,31 @@ export function ManageIntegrationsView() {
         >
           <PencilIcon className="size-3.5" /> Edit
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="max-md:h-11"
-          disabled={!m.enabled || mut.compileMapping.isPending}
-          onClick={() => {
-            if (mut.compileMapping.isPending) return
-            void mut.compileMapping
-              .mutateAsync({ id: m.id, dryRun: false })
-              .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
-              .catch((err) => g.flash(errMsg(err, "Compile failed.")))
-          }}
-        >
-          {compilingThis ? (
-            <>
-              <Spinner data-icon="inline-start" aria-hidden /> Compiling…
-            </>
-          ) : (
-            <>
-              <PlayIcon className="size-3.5" /> Compile
-            </>
-          )}
-        </Button>
+        <Blocked reason={compileDisabledReason}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-md:h-11"
+            disabled={Boolean(compileDisabledReason)}
+            onClick={() => {
+              if (mut.compileMapping.isPending) return
+              void mut.compileMapping
+                .mutateAsync({ id: m.id, dryRun: false })
+                .then((res) => g.flash(`Compiled ${res.ruleCount} AnchorID rule(s).`))
+                .catch((err) => g.flash(errMsg(err, "Compile failed.")))
+            }}
+          >
+            {compilingThis ? (
+              <>
+                <Spinner data-icon="inline-start" aria-hidden /> Compiling…
+              </>
+            ) : (
+              <>
+                <PlayIcon className="size-3.5" /> Compile
+              </>
+            )}
+          </Button>
+        </Blocked>
         {renderDeleteButton({ kind: "mapping", id: m.id, name: m.groupName }, `Delete mapping ${m.groupName}`, "Delete mapping")}
       </div>
     )
@@ -1526,23 +1567,29 @@ export function ManageIntegrationsView() {
                       Shorten node credential lifetimes, enforce compliant posture on renewal, or allow OIDC workload JWT commissioning.
                     </p>
                   </div>
-                  <NativeSelect
-                    aria-label="Select realm"
-                    value={effectiveRealmId}
-                    disabled={mut.updateRealmSettings.isPending || activeRealms.length === 0}
-                    onChange={(e) => {
-                      setSelectedRealmId(e.target.value)
-                      setRsDraftState(null)
-                      setRealmError(null)
-                    }}
-                  >
-                    {activeRealms.map((r) => (
-                      <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  {activeRealms.length > 0 ? (
+                    <Blocked reason={mut.updateRealmSettings.isPending ? "Saving realm settings…" : null}>
+                      <NativeSelect
+                        aria-label="Select realm"
+                        value={effectiveRealmId}
+                        disabled={mut.updateRealmSettings.isPending}
+                        onChange={(e) => {
+                          setSelectedRealmId(e.target.value)
+                          setRsDraftState(null)
+                          setRealmError(null)
+                        }}
+                      >
+                        {activeRealms.map((r) => (
+                          <NativeSelectOption key={r.id} value={r.id}>{r.name}</NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </Blocked>
+                  ) : null}
                 </div>
 
-                {realmError ? <ProblemText>{realmError}</ProblemText> : null}
+                {realmError?.realmId === effectiveRealmId ? (
+                  <ProblemText>{realmError.message}</ProblemText>
+                ) : null}
 
                 {!effectiveRealmId ? (
                   <EmptyState title="No active realms">
@@ -1651,15 +1698,14 @@ export function ManageIntegrationsView() {
 
                 {writable ? (
                   <div className="flex justify-end">
-                    <Button
+                    <PendingButton
                       type="submit"
-                      disabled={!realmFormWritable || mut.updateRealmSettings.isPending}
+                      pending={mut.updateRealmSettings.isPending}
+                      pendingLabel="Saving…"
+                      disabled={!realmFormWritable}
                     >
-                      {mut.updateRealmSettings.isPending && (
-                        <Spinner data-icon="inline-start" aria-hidden />
-                      )}
-                      {mut.updateRealmSettings.isPending ? "Saving…" : "Save realm settings"}
-                    </Button>
+                      Save realm settings
+                    </PendingButton>
                   </div>
                 ) : null}
                   </>
@@ -1772,7 +1818,13 @@ export function ManageIntegrationsView() {
         open={connectorOpen}
         onOpenChange={(o) => {
           if (!o) {
-            if (mut.createConnector.isPending || mut.updateConnector.isPending) return
+            if (
+              saveConnectorInFlightRef.current ||
+              mut.createConnector.isPending ||
+              mut.updateConnector.isPending
+            ) {
+              return
+            }
             closeConnectorDialog()
           } else {
             setConnectorOpen(true)
@@ -1915,16 +1967,13 @@ export function ManageIntegrationsView() {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={savingConnector}>
-                {savingConnector && <Spinner data-icon="inline-start" aria-hidden />}
-                {savingConnector
-                  ? editingConnector
-                    ? "Saving…"
-                    : "Adding…"
-                  : editingConnector
-                    ? "Save changes"
-                    : "Add connector"}
-              </Button>
+              <PendingButton
+                type="submit"
+                pending={savingConnector}
+                pendingLabel={editingConnector ? "Saving…" : "Adding…"}
+              >
+                {editingConnector ? "Save changes" : "Add connector"}
+              </PendingButton>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -1934,7 +1983,7 @@ export function ManageIntegrationsView() {
       <Dialog
         open={linkOpen}
         onOpenChange={(o) => {
-          if (!o && mut.upsertLink.isPending) return
+          if (!o && (saveLinkInFlightRef.current || mut.upsertLink.isPending)) return
           setLinkOpen(o)
           if (!o) {
             setEditingLink(null)
@@ -2011,7 +2060,7 @@ export function ManageIntegrationsView() {
                 variant="outline"
                 disabled={mut.upsertLink.isPending}
                 onClick={() => {
-                  if (mut.upsertLink.isPending) return
+                  if (saveLinkInFlightRef.current || mut.upsertLink.isPending) return
                   setFormError(null)
                   setEditingLink(null)
                   setLinkOpen(false)
@@ -2019,10 +2068,13 @@ export function ManageIntegrationsView() {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={mut.upsertLink.isPending}>
-                {mut.upsertLink.isPending && <Spinner data-icon="inline-start" aria-hidden />}
-                {mut.upsertLink.isPending ? "Saving…" : "Save link"}
-              </Button>
+              <PendingButton
+                type="submit"
+                pending={mut.upsertLink.isPending}
+                pendingLabel="Saving…"
+              >
+                Save link
+              </PendingButton>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -2068,7 +2120,13 @@ export function ManageIntegrationsView() {
         open={forwarderOpen}
         onOpenChange={(o) => {
           if (!o) {
-            if (mut.createForwarder.isPending || mut.updateForwarder.isPending) return
+            if (
+              saveForwarderInFlightRef.current ||
+              mut.createForwarder.isPending ||
+              mut.updateForwarder.isPending
+            ) {
+              return
+            }
             closeForwarderDialog()
           } else {
             setForwarderOpen(true)
@@ -2170,16 +2228,13 @@ export function ManageIntegrationsView() {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={savingForwarder}>
-                {savingForwarder && <Spinner data-icon="inline-start" aria-hidden />}
-                {savingForwarder
-                  ? editingForwarder
-                    ? "Saving…"
-                    : "Adding…"
-                  : editingForwarder
-                    ? "Save changes"
-                    : "Add forwarder"}
-              </Button>
+              <PendingButton
+                type="submit"
+                pending={savingForwarder}
+                pendingLabel={editingForwarder ? "Saving…" : "Adding…"}
+              >
+                {editingForwarder ? "Save changes" : "Add forwarder"}
+              </PendingButton>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -2255,22 +2310,16 @@ export function ManageIntegrationsView() {
             >
               Cancel
             </Button>
-            <Button
+            <PendingButton
               variant="destructive"
-              disabled={deletePending}
+              pending={deletePending}
+              pendingLabel={shownDelete?.kind === "link" ? "Removing…" : "Deleting…"}
               focusableWhenDisabled
               className="data-disabled:opacity-50"
               onClick={() => void confirmPendingDelete()}
             >
-              {deletePending && <Spinner data-icon="inline-start" aria-hidden />}
-              {deletePending
-                ? shownDelete?.kind === "link"
-                  ? "Removing…"
-                  : "Deleting…"
-                : shownDelete?.kind === "link"
-                  ? "Remove link"
-                  : "Delete"}
-            </Button>
+              {shownDelete?.kind === "link" ? "Remove link" : "Delete"}
+            </PendingButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>
