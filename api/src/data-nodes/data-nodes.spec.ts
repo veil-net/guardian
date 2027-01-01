@@ -2247,17 +2247,51 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
     expect(updated.sourceIdpRuleId).toBeNull();
   });
 
-  it('deduplicates overlapping storage gauge series by newest timestamp while summing counters', async () => {
+  it('deduplicates overlapping storage gauge and counter series by newest timestamp using per-metric label_replace', async () => {
     const NODE_ID = '44444444-4444-4444-8444-444444444441';
     const fixedNow = new Date('2027-01-01T12:00:00.000Z');
     const nowSec = fixedNow.getTime() / 1000;
     const oldSec = nowSec - 120;
     const newSec = nowSec - 15;
+    const expectedTimestampMetrics = [
+      'anchor_connections',
+      'anchor_data_ops_total',
+      'anchor_data_read_bytes_total',
+      'anchor_data_written_bytes_total',
+      'anchor_data_refused_total',
+      'anchor_data_repairs_total',
+      'anchor_data_bitrot_total',
+      'anchor_data_canary_hits_total',
+      'anchor_data_buckets',
+      'anchor_data_objects',
+      'anchor_data_shards',
+      'anchor_data_max_bytes',
+      'anchor_data_stored_bytes',
+      'anchor_data_available_bytes',
+      'anchor_data_disk_free_bytes',
+      'anchor_data_disk_total_bytes',
+      'anchor_data_active_streams',
+    ];
     jest.useFakeTimers().setSystemTime(fixedNow);
     try {
       const instant = jest.fn((expr: string) => {
         if (expr.includes('timestamp(')) {
-          return Promise.resolve([
+          // Real Prometheus rejects bare multi-metric timestamp() with 422
+          // ("vector cannot contain metrics with the same labelset").
+          if (/^timestamp\(\{__name__=~"/.test(expr)) {
+            return Promise.reject(
+              new Error(
+                'Prometheus HTTP 422: vector cannot contain metrics with the same labelset',
+              ),
+            );
+          }
+          const branches = expr.split(' or ');
+          const hasLabelReplace = branches.every((b) =>
+            /^label_replace\(timestamp\([^)]+\),\s*"__name__",\s*"[^"]+",\s*"",\s*""\)$/.test(
+              b,
+            ),
+          );
+          const tsSamples = [
             {
               labels: {
                 __name__: 'anchor_data_stored_bytes',
@@ -2285,6 +2319,38 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             {
               labels: {
                 __name__: 'anchor_data_objects',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'old-name',
+              },
+              value: oldSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_ops_total',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'old-name',
+              },
+              value: oldSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_ops_total',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'new-name',
+              },
+              value: newSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_read_bytes_total',
+                guardian_node: NODE_ID,
+                guardian_node_name: 'new-name',
+              },
+              value: newSec,
+            },
+            {
+              labels: {
+                __name__: 'anchor_data_read_bytes_total',
                 guardian_node: NODE_ID,
                 guardian_node_name: 'old-name',
               },
@@ -2295,10 +2361,20 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             { labels: { guardian_node: NODE_ID }, value: -10 },
             { labels: { guardian_node: NODE_ID }, value: Number.NaN },
             { labels: { guardian_node: '' }, value: nowSec },
-          ]);
+          ];
+          // Bare timestamp() drops __name__.
+          return Promise.resolve(
+            hasLabelReplace
+              ? tsSamples
+              : tsSamples.map(({ labels, value }) => {
+                  const rest = { ...labels };
+                  delete rest.__name__;
+                  return { labels: rest, value };
+                }),
+          );
         }
         return Promise.resolve([
-          // Older before newer
+          // Gauge: older before newer
           {
             labels: {
               __name__: 'anchor_data_stored_bytes',
@@ -2315,7 +2391,7 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             },
             value: 750,
           },
-          // Newer before older
+          // Gauge: newer before older (including zero)
           {
             labels: {
               __name__: 'anchor_data_objects',
@@ -2332,12 +2408,12 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             },
             value: 19,
           },
-          // Counters sum cleanly
+          // Counter (label-free in anchor): older before newer — newest wins, no double-counting
           {
             labels: {
               __name__: 'anchor_data_ops_total',
               guardian_node: NODE_ID,
-              op: 'GET',
+              guardian_node_name: 'old-name',
             },
             value: 40,
           },
@@ -2345,9 +2421,26 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
             labels: {
               __name__: 'anchor_data_ops_total',
               guardian_node: NODE_ID,
-              op: 'PUT',
+              guardian_node_name: 'new-name',
             },
-            value: 25,
+            value: 65,
+          },
+          // Counter (label-free in anchor): newer before older — newest wins, no double-counting
+          {
+            labels: {
+              __name__: 'anchor_data_read_bytes_total',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'new-name',
+            },
+            value: 2048,
+          },
+          {
+            labels: {
+              __name__: 'anchor_data_read_bytes_total',
+              guardian_node: NODE_ID,
+              guardian_node_name: 'old-name',
+            },
+            value: 1024,
           },
           // Ignored malformed samples
           {
@@ -2379,18 +2472,24 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
       );
 
       const health = await svc.clusterHealth([REALM_ID], 'all');
+      expect(health.prometheus).toBe('ok');
       expect(instant).toHaveBeenCalledTimes(2);
       const queries = instant.mock.calls.map((c) => c[0]);
       expect(queries[0]).toMatch(
         /^\{__name__=~"anchor_data_\([^)]+\)",guardian_node=~"44444444-4444-4444-8444-444444444441"\}$/,
       );
-      expect(queries[1]).toMatch(
-        /^timestamp\(\{__name__=~"anchor_connections\|anchor_data_\([^)]+\|ops_total\)",guardian_node=~"44444444-4444-4444-8444-444444444441"\}\)$/,
-      );
+      const branches = queries[1].split(' or ');
+      expect(branches).toHaveLength(expectedTimestampMetrics.length);
+      for (const metric of expectedTimestampMetrics) {
+        expect(branches).toContain(
+          `label_replace(timestamp(${metric}{guardian_node=~"44444444-4444-4444-8444-444444444441"}), "__name__", "${metric}", "", "")`,
+        );
+      }
       expect(health.metrics.storedBytes).toBe(750);
       expect(health.metrics.objects).toBe(0);
       expect(health.metrics.shards).toBeNull();
       expect(health.metrics.opsTotal).toBe(65);
+      expect(health.metrics.readBytesTotal).toBe(2048);
       expect(health.nodes[0]).toMatchObject({
         online: true,
         lastSeen: new Date(newSec * 1000).toISOString(),
