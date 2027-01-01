@@ -15,7 +15,14 @@ import {
 import type { Actor } from '../common/actor';
 import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
-import { controlEvents, nodes } from '../database/schema';
+import {
+  controlEvents,
+  idpConnectors,
+  idpPolicyMappings,
+  nodes,
+  realmPolicies,
+  type RealmPolicyRow,
+} from '../database/schema';
 import type { AdminNodeService } from '../observability/admin-node.service';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import type { ControlEventsService } from '../realm-control/control-events.service';
@@ -1706,5 +1713,179 @@ describe('DataNodesService clusterHealth per-node metrics, liveness, and redacte
 
     await realmCtrl.cluster(REALM_B, scopedManager);
     expect(clusterHealth).toHaveBeenLastCalledWith([REALM_B], new Set());
+  });
+
+  it('exposes sourceIdpRuleId and batched server-derived idpProvenance on DataAclView in listAcls and getAcl while preserving taintsRedacted', async () => {
+    const MAP_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const MAP_B = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const baseSpec = {
+      id: 'acl-1',
+      bucket: 'backups',
+      defaultDeny: true,
+      rules: [],
+      residencyTaints: ['eu-west'],
+      residencyRealms: [],
+      canaryBucket: false,
+      canaryPrefixes: [],
+      requireJitDekWrap: false,
+      opsPerSec: 0,
+      maxConcurrentStreams: 0,
+    };
+    const manualAcl: RealmPolicyRow = {
+      id: '33333333-3333-4333-8333-333333333401',
+      realmId: REALM_ID,
+      kind: 'data-acl',
+      name: 'Manual ACL',
+      targetKey: 'manual-bucket',
+      targetSecondary: '',
+      targetNodeId: null,
+      spec: { ...baseSpec, bucket: 'manual-bucket' },
+      status: 'active',
+      notAfter: null,
+      publishedAt: now,
+      reached: 1,
+      sourceIdpRuleId: null,
+      createdBySubject: ACTOR.subject,
+      createdByUsername: ACTOR.username,
+      createdAt: now,
+      updatedBySubject: ACTOR.subject,
+      updatedByUsername: ACTOR.username,
+      updatedAt: now,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+    const mergedAcl: RealmPolicyRow = {
+      ...manualAcl,
+      id: '33333333-3333-4333-8333-333333333402',
+      name: 'Merged ACL',
+      targetKey: 'backups',
+      sourceIdpRuleId: null,
+      spec: {
+        ...baseSpec,
+        bucket: 'backups',
+        rules: [
+          {
+            id: 'manual-rule',
+            action: 'allow',
+            peerKind: 'taint',
+            taint: 'secret',
+            ops: ['get'],
+            priority: 5,
+          },
+          {
+            id: 'idp-bbbbbbbb-1',
+            action: 'allow',
+            peerKind: 'id',
+            peerId: PEER,
+            ops: ['get'],
+            priority: 10,
+          },
+          {
+            id: 'idp-aaaaaaaa-1',
+            action: 'allow',
+            peerKind: 'id',
+            peerId: OTHER,
+            ops: ['list'],
+            priority: 10,
+          },
+        ],
+      },
+    };
+
+    let aclRows = [manualAcl, mergedAcl];
+    let provenanceQueries = 0;
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: (joined: unknown) => {
+                expect(joined).toBe(idpConnectors);
+                return {
+                  where: () => {
+                    provenanceQueries++;
+                    return Promise.resolve([
+                      {
+                        id: MAP_A,
+                        realmId: REALM_ID,
+                        targetKind: 'data-acl',
+                        targetKey: 'backups',
+                        groupName: 'secops',
+                        connectorName: 'Okta',
+                      },
+                      {
+                        id: MAP_B,
+                        realmId: REALM_ID,
+                        targetKind: 'data-acl',
+                        targetKey: 'backups',
+                        groupName: 'admins',
+                        connectorName: 'Entra',
+                      },
+                    ]);
+                  },
+                };
+              },
+            };
+          }
+          expect(table).toBe(realmPolicies);
+          return {
+            where: () => ({
+              orderBy: () => Promise.resolve(aclRows),
+              limit: () => Promise.resolve(aclRows),
+            }),
+          };
+        },
+      }),
+    } as unknown as Database;
+
+    const svc = new DataNodesService(
+      db,
+      {} as AdminNodeService,
+      {} as ControlEventsService,
+      {} as PrometheusClient,
+      testSealer(),
+      {
+        genesisOrNull: jest.fn().mockResolvedValue(null),
+      } as unknown as RealmService,
+    );
+    jest
+      .spyOn(
+        svc as unknown as { sweepExpired: () => Promise<number> },
+        'sweepExpired',
+      )
+      .mockResolvedValue(0);
+
+    // listAcls batches provenance in ONE query and keeps taintsRedacted intact when includeTaints=false.
+    const listed = await svc.listAcls(REALM_ID, false);
+    expect(provenanceQueries).toBe(1);
+    expect(listed[0]).toMatchObject({
+      id: manualAcl.id,
+      sourceIdpRuleId: null,
+      idpProvenance: [],
+      taintsRedacted: true,
+    });
+    expect(listed[1]).toMatchObject({
+      id: mergedAcl.id,
+      sourceIdpRuleId: null,
+      taintsRedacted: true,
+      idpProvenance: [
+        { mappingId: MAP_B, groupName: 'admins', connectorName: 'Entra' },
+        { mappingId: MAP_A, groupName: 'secops', connectorName: 'Okta' },
+      ],
+    });
+    expect(
+      (listed[1].spec.rules[0] as unknown as Record<string, unknown>).taint,
+    ).toBeUndefined();
+
+    // getAcl on plain manual ACL performs 0 provenance queries.
+    provenanceQueries = 0;
+    aclRows = [manualAcl];
+    const gotManual = await svc.getAcl(REALM_ID, manualAcl.id, true);
+    expect(provenanceQueries).toBe(0);
+    expect(gotManual.sourceIdpRuleId).toBeNull();
+    expect(gotManual.idpProvenance).toEqual([]);
+    expect(gotManual.taintsRedacted).toBe(false);
   });
 });

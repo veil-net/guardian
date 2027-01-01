@@ -66,6 +66,7 @@ import {
   scrubBindings,
 } from '../realm-control/realm-control.service';
 import { toNanos as dateToNanos } from '../realm/realm.chain';
+import { resolveIdpProvenance } from './idp-provenance';
 import {
   ACTIVE_DEFENSE_KINDS,
   collectPolicySpecTaints,
@@ -338,7 +339,10 @@ export class PoliciesService
   ): Promise<PolicyView[]> {
     await this.sweepExpiredInDb(new Date(), realmId);
     const rows = await this.listRows(realmId, query);
-    return rows.map((r) => toPolicyView(r, includeTaints));
+    const provenance = await resolveIdpProvenance(this.db, rows);
+    return rows.map((r) =>
+      toPolicyView(r, includeTaints, provenance.get(r.id) ?? []),
+    );
   }
 
   async get(
@@ -349,7 +353,8 @@ export class PoliciesService
     await this.sweepExpiredInDb(new Date(), realmId);
     const row = await this.findRow(realmId, policyId);
     if (!row) throw new NotFoundException('Policy not found.');
-    return toPolicyView(row, includeTaints);
+    const provenance = await resolveIdpProvenance(this.db, [row]);
+    return toPolicyView(row, includeTaints, provenance.get(row.id) ?? []);
   }
 
   async create(
@@ -476,7 +481,8 @@ export class PoliciesService
         },
       });
 
-      return toPolicyView(saved, includeTaints);
+      const provenance = await resolveIdpProvenance(this.db, [saved]);
+      return toPolicyView(saved, includeTaints, provenance.get(saved.id) ?? []);
     });
   }
 
@@ -710,7 +716,12 @@ export class PoliciesService
           },
         });
 
-        return toPolicyView(updated, includeTaints);
+        const provenance = await resolveIdpProvenance(this.db, [updated]);
+        return toPolicyView(
+          updated,
+          includeTaints,
+          provenance.get(updated.id) ?? [],
+        );
       },
     );
   }
@@ -948,9 +959,14 @@ export class PoliciesService
         );
 
         const { row } = await this.removeUnlocked(realmId, existing, actor);
+        const provenance = await resolveIdpProvenance(this.db, [row]);
         return {
           blocked,
-          policy: toPolicyView(row, includeTaints),
+          policy: toPolicyView(
+            row,
+            includeTaints,
+            provenance.get(row.id) ?? [],
+          ),
         };
       },
     );

@@ -57,6 +57,7 @@ import {
 } from '../common/throttle';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { WorkloadIdentityService } from './workload-identity.service';
+import { resolveIdpProvenance } from '../policies/idp-provenance';
 import {
   idpConnectors,
   idpIdentityLinks,
@@ -64,6 +65,7 @@ import {
   realmPolicies,
   siemForwarders,
   type IdpConnectorRow,
+  type RealmPolicyRow,
   type SiemForwarderRow,
 } from '../database/schema';
 
@@ -5296,5 +5298,221 @@ describe('IdP upsertIdentityLink pending flags and cae_revoked re-enforcement', 
       },
     });
     expect(noAutoQuarantine.stored.postureEnforcementPending).toBe(false);
+  });
+
+  it('preserves sourceIdpRuleId=null when merging into a manual policy and retains B provenance after deleting A', async () => {
+    const realmId = '22222222-2222-4222-8222-222222222222';
+    const connId = '11111111-1111-4111-8111-111111111111';
+    const mapA = {
+      id: 'aaaaaaaa-1111-4111-8111-111111111111',
+      connectorId: connId,
+      realmId,
+      groupName: 'group-a',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', priority: 100 },
+    };
+    const mapB = {
+      id: 'bbbbbbbb-2222-4222-8222-222222222222',
+      connectorId: connId,
+      realmId,
+      groupName: 'group-b',
+      targetKind: 'network-rules' as const,
+      targetKey: '',
+      enabled: true,
+      specTemplate: { action: 'allow', priority: 100 },
+    };
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const policyRow: RealmPolicyRow = {
+      id: '44444444-4444-4444-8444-444444444444',
+      realmId,
+      kind: 'rules',
+      name: 'Manual default-deny',
+      targetKey: '',
+      targetSecondary: '',
+      targetNodeId: null,
+      status: 'active',
+      notAfter: null,
+      publishedAt: now,
+      reached: 1,
+      sourceIdpRuleId: null,
+      spec: {
+        defaultDeny: true,
+        rules: [{ id: 'manual-1', action: 'allow' }],
+      },
+      createdBySubject: 'sub-1',
+      createdByUsername: 'alice',
+      createdAt: now,
+      updatedBySubject: 'sub-1',
+      updatedByUsername: 'alice',
+      updatedAt: now,
+      deletedBySubject: null,
+      deletedByUsername: null,
+      deletedAt: null,
+    };
+
+    const mappings = [mapA, mapB];
+    const links = [
+      {
+        id: '66666666-6666-4666-8666-666666666661',
+        connectorId: connId,
+        realmId,
+        nodeId: '77777777-7777-4777-8777-777777777771',
+        anchorId: `anchor${'a'.repeat(51)}q`,
+        groups: ['group-a'],
+        postureState: 'compliant',
+        userDisabled: false,
+      },
+      {
+        id: '66666666-6666-4666-8666-666666666662',
+        connectorId: connId,
+        realmId,
+        nodeId: '77777777-7777-4777-8777-777777777772',
+        anchorId: `anchor${'b'.repeat(51)}q`,
+        groups: ['group-b'],
+        postureState: 'compliant',
+        userDisabled: false,
+      },
+    ];
+    let currentMappingId = mapA.id;
+
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === idpPolicyMappings) {
+            return {
+              innerJoin: () => ({
+                where: () =>
+                  Promise.resolve(
+                    mappings.map((m) => ({
+                      id: m.id,
+                      realmId: m.realmId,
+                      targetKind: m.targetKind,
+                      targetKey: m.targetKey,
+                      groupName: m.groupName,
+                      connectorName: 'Entra',
+                    })),
+                  ),
+              }),
+              where: () => ({
+                limit: () => {
+                  const found = mappings.find((m) => m.id === currentMappingId);
+                  return Promise.resolve(found ? [found] : []);
+                },
+              }),
+            };
+          }
+          if (table === idpIdentityLinks) {
+            return {
+              where: () =>
+                Promise.resolve(
+                  links.filter((l) =>
+                    l.groups.includes(
+                      currentMappingId === mapA.id ? 'group-a' : 'group-b',
+                    ),
+                  ),
+                ),
+            };
+          }
+          return {
+            where: () => ({
+              limit: () =>
+                Promise.resolve([
+                  {
+                    ...policyRow,
+                    spec: {
+                      ...policyRow.spec,
+                      rules: [
+                        ...(policyRow.spec.rules as Array<{ id: string }>),
+                      ],
+                    },
+                  },
+                ]),
+            }),
+          };
+        },
+      }),
+      update: (table: unknown) => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: () => {
+            if (table === realmPolicies && 'sourceIdpRuleId' in patch) {
+              policyRow.sourceIdpRuleId = patch.sourceIdpRuleId as
+                string | null;
+            }
+            return Promise.resolve(undefined);
+          },
+        }),
+      }),
+      delete: (table: unknown) => ({
+        where: () => ({
+          returning: () => {
+            if (table === idpPolicyMappings) {
+              const idx = mappings.findIndex((m) => m.id === currentMappingId);
+              if (idx >= 0) mappings.splice(idx, 1);
+            }
+            return Promise.resolve([{ id: currentMappingId }]);
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const policiesUpdate = jest.fn(
+      (
+        _realmId: string,
+        _policyId: string,
+        dto: { spec?: Record<string, unknown> },
+      ) => {
+        policyRow.spec = dto.spec!;
+        return Promise.resolve({ id: policyRow.id });
+      },
+    );
+    const policiesRemove = jest.fn();
+    const config = {
+      getOrThrow: (k: string) => {
+        if (k === 'guardian.idpConnectors') return true;
+        throw new Error(`unexpected config key: ${k}`);
+      },
+    } as unknown as ConfigService;
+
+    const svc = new IdpService(
+      db,
+      config,
+      {} as SealService,
+      {
+        update: policiesUpdate,
+        remove: policiesRemove,
+      } as unknown as PoliciesService,
+      {} as DataNodesService,
+      {
+        record: jest.fn(() => Promise.resolve()),
+      } as unknown as ControlEventsService,
+    );
+
+    const actor = { subject: 'admin', username: 'admin', sourceAddr: null };
+    currentMappingId = mapA.id;
+    await svc.compileMapping(mapA.id, actor, false);
+    currentMappingId = mapB.id;
+    await svc.compileMapping(mapB.id, actor, false);
+
+    // Merging into a manual policy must keep sourceIdpRuleId null so isAllIdpOwned never deletes it.
+    expect(policyRow.sourceIdpRuleId).toBeNull();
+    const mergedProv = await resolveIdpProvenance(db, [policyRow]);
+    expect(mergedProv.get(policyRow.id)).toEqual([
+      { mappingId: mapA.id, groupName: 'group-a', connectorName: 'Entra' },
+      { mappingId: mapB.id, groupName: 'group-b', connectorName: 'Entra' },
+    ]);
+
+    // Deleting A keeps manual-1 and B's rule + provenance intact and never deletes the policy.
+    currentMappingId = mapA.id;
+    await svc.deleteMapping(mapA.id, actor);
+    expect(policiesRemove).not.toHaveBeenCalled();
+    expect(
+      (policyRow.spec.rules as Array<{ id: string }>).map((r) => r.id),
+    ).toEqual(['manual-1', 'idp-bbbbbbbb-1']);
+    const afterDeleteProv = await resolveIdpProvenance(db, [policyRow]);
+    expect(afterDeleteProv.get(policyRow.id)).toEqual([
+      { mappingId: mapB.id, groupName: 'group-b', connectorName: 'Entra' },
+    ]);
   });
 });

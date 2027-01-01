@@ -61,6 +61,7 @@ import {
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
+import { resolveIdpProvenance } from '../policies/idp-provenance';
 import { collectPolicySpecTaints } from '../policies/policies.dto';
 import {
   isMissingWirePolicyError,
@@ -1051,7 +1052,10 @@ export class DataNodesService {
         ),
       )
       .orderBy(desc(realmPolicies.updatedAt));
-    return rows.map((r) => toDataAclView(r, includeTaints));
+    const provenance = await resolveIdpProvenance(this.db, rows);
+    return rows.map((r) =>
+      toDataAclView(r, includeTaints, provenance.get(r.id) ?? []),
+    );
   }
 
   async getAcl(
@@ -1063,7 +1067,8 @@ export class DataNodesService {
     if (!row || row.status === 'deleted') {
       throw new NotFoundException('Data ACL not found.');
     }
-    return toDataAclView(row, includeTaints);
+    const provenance = await resolveIdpProvenance(this.db, [row]);
+    return toDataAclView(row, includeTaints, provenance.get(row.id) ?? []);
   }
 
   async createAcl(
@@ -1165,7 +1170,12 @@ export class DataNodesService {
         },
       });
 
-      return toDataAclView(saved, includeTaints);
+      const provenance = await resolveIdpProvenance(this.db, [saved]);
+      return toDataAclView(
+        saved,
+        includeTaints,
+        provenance.get(saved.id) ?? [],
+      );
     });
   }
 
@@ -1317,7 +1327,12 @@ export class DataNodesService {
           },
         });
 
-        return toDataAclView(updated, includeTaints);
+        const provenance = await resolveIdpProvenance(this.db, [updated]);
+        return toDataAclView(
+          updated,
+          includeTaints,
+          provenance.get(updated.id) ?? [],
+        );
       },
     );
   }
