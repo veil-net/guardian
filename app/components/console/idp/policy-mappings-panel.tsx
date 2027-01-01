@@ -1033,7 +1033,7 @@ function IdpCompilePreviewBody({
                           {postureText}
                         </Badge>
                       </TableCell>
-                      <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>
+                      <TableCell className={cn(tableCell, "font-mono text-muted-foreground max-sm:py-3.5")}>
                         <span className="inline-flex items-center gap-1">
                           <span className="max-sm:hidden">
                             <Tooltip>

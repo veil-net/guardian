@@ -2127,12 +2127,18 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     if (isMobile(page)) {
       // On mobile, the desktop tooltip trigger is hidden so there are no duplicate tab stops.
       await expect(anchorTrigger).toBeHidden()
+      const scrollOverflow = await prevDlg
+        .locator('[data-slot="table-container"]')
+        .evaluate((el) => el.scrollHeight - el.clientHeight)
+      expect(scrollOverflow, "table-container overflows vertically").toBeLessThanOrEqual(0)
       await prevDlg.getByRole("button", { name: "Show full AnchorID" }).first().click()
       await expect(page.locator("[data-slot=tooltip-content][data-open]")).toContainText(fullAnchorId)
       await page.keyboard.press("Escape")
+      await expect(page.locator("[data-slot=tooltip-content][data-open]")).toHaveCount(0)
       await expect(prevDlg).toBeVisible()
     } else {
       await expect(anchorTrigger).toBeVisible()
+      await expect(prevDlg.getByRole("button", { name: "Show full AnchorID" })).toBeHidden()
       // Move focus via keyboard so Base UI's :focus-visible tooltip check triggers.
       await anchorTrigger.focus()
       await page.keyboard.press("Shift+Tab")
@@ -2188,11 +2194,11 @@ test.describe("Manage -> Integrations (PR 5)", () => {
   }) => {
     await asRole(page, "admin")
     const dryRunPattern = /\/api\/guardian\/idp\/mappings\/[^/]+\/compile\?dryRun=true$/
-    let releasePreview: (() => void) | null = null
+    const previewGate: { release: (() => void) | null } = { release: null }
     await page.route(dryRunPattern, async (route) => {
       if (route.request().method() !== "POST") return route.continue()
       await new Promise<void>((resolve) => {
-        releasePreview = resolve
+        previewGate.release = resolve
       })
       try {
         await route.fulfill({
@@ -2218,19 +2224,22 @@ test.describe("Manage -> Integrations (PR 5)", () => {
     await expect(mapView.getByText("finance-readers")).toBeVisible()
 
     // 1. Closing IdpCompilePreviewDialog aborts the in-flight dry-run POST.
-    const failedDryRun = page.waitForEvent(
-      "requestfailed",
-      (req) => req.method() === "POST" && dryRunPattern.test(req.url()),
-    )
-    await mapView.getByRole("button", { name: "Preview" }).first().click()
-    const prevDlg = dialog(page, "Dry-run compile preview")
-    await expect(prevDlg).toBeVisible()
-    await expect.poll(() => releasePreview).not.toBeNull()
-    await prevDlg.getByRole("button", { name: "Close" }).first().click()
-    await expect(prevDlg).toHaveCount(0)
-    await failedDryRun
-    releasePreview!()
-    await page.unroute(dryRunPattern)
+    try {
+      const failedDryRun = page.waitForEvent(
+        "requestfailed",
+        (req) => req.method() === "POST" && dryRunPattern.test(req.url()),
+      )
+      await mapView.getByRole("button", { name: "Preview" }).first().click()
+      const prevDlg = dialog(page, "Dry-run compile preview")
+      await expect(prevDlg).toBeVisible()
+      await expect.poll(() => previewGate.release).not.toBeNull()
+      await prevDlg.getByRole("button", { name: "Close" }).first().click()
+      await expect(prevDlg).toHaveCount(0)
+      expect((await failedDryRun).failure()?.errorText).toBe("net::ERR_ABORTED")
+    } finally {
+      previewGate.release?.()
+      await page.unroute(dryRunPattern)
+    }
 
     // 2. Edit policy mapping dialog title & description must not intersect the close button at 390px.
     const origViewport = page.viewportSize()

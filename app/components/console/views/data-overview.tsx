@@ -405,6 +405,12 @@ function DataOverview() {
   )
   const allClustersHealthLabel =
     allClustersHealth === "bad" ? "At risk" : allClustersHealth === "warn" ? "Attention" : "Healthy"
+  let totalOnline = 0
+  let totalOffline = 0
+  for (const c of clusters) {
+    totalOnline += c.onlineCount
+    totalOffline += c.offlineCount
+  }
 
   const selectedNode = selectedNodeId ? (list.find((n) => n.id === selectedNodeId) ?? null) : null
   const q = nodeQuery.trim().toLowerCase()
@@ -773,10 +779,8 @@ function DataOverview() {
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground/60">
                 <span className="font-mono">{rsProfileForEligibleCount(list.length)?.label ?? "No RS"}</span>
                 <span>
-                  {list.filter((n) => n.online === true).length} online
-                  {list.filter((n) => n.online === false).length > 0
-                    ? ` · ${list.filter((n) => n.online === false).length} offline`
-                    : ""}
+                  {totalOnline} online
+                  {totalOffline > 0 ? ` · ${totalOffline} offline` : ""}
                 </span>
                 {freezesQuery.freezes.length > 0 && (
                   <span>{plural(freezesQuery.freezes.length, "freeze")}</span>
